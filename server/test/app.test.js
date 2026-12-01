@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import test from 'node:test';
+
+process.env.CLIENT_URL = 'http://localhost:5173';
+process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters';
+process.env.SSLCOMMERZ_MODE = 'sandbox';
+process.env.SSLCOMMERZ_STORE_ID = '';
+process.env.SSLCOMMERZ_STORE_PASSWORD = '';
+process.env.PUBLIC_API_URL = '';
+const { default: app } = await import('../src/app.js');
+
+async function withServer(run) {
+  const server = app.listen(0);
+  await once(server, 'listening');
+  try {
+    await run(`http://127.0.0.1:${server.address().port}`);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+test('health endpoint reports a disconnected database as degraded', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/health`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { status: 'degraded', backend: 'ok', database: 'disconnected' });
+  });
+});
+
+test('payment availability reports configuration without exposing credentials', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/payments/availability`);
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(data.onlineCheckoutEnabled, false);
+    assert.equal(typeof data.reason, 'string');
+    assert.equal(Object.prototype.hasOwnProperty.call(data, 'storePassword'), false);
+  });
+});
+
+test('cookie-authenticated mutations reject requests from an untrusted origin', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Origin: 'https://untrusted.example' }
+    });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { message: 'Request origin is not allowed.' });
+  });
+});
+
+test('logout is available from the configured client origin', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Origin: process.env.CLIENT_URL }
+    });
+    assert.equal(response.status, 204);
+  });
+});
+
+test('payment callbacks can be posted by the provider without a browser Origin header', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/payments/sslcommerz/success`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: ''
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { message: 'Payment callback is missing its order reference.' });
+  });
+});
+
+test('owner workspace requires a signed-in account', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/owner/restaurants`);
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { message: 'Please sign in to continue.' });
+  });
+});
+
+test('retired courier API routes are not exposed', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/courier/orders`);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { message: 'API route not found.' });
+  });
+});
