@@ -9,6 +9,7 @@ process.env.SSLCOMMERZ_STORE_ID = '';
 process.env.SSLCOMMERZ_STORE_PASSWORD = '';
 process.env.PUBLIC_API_URL = '';
 const { default: app } = await import('../src/app.js');
+const { setSessionCookies } = await import('../src/auth.js');
 
 async function withServer(run) {
   const server = app.listen(0);
@@ -68,6 +69,25 @@ test('logout is available from the configured client origin', async () => {
     });
     assert.equal(response.status, 204);
   });
+});
+
+test('Supabase access and refresh tokens are stored in HTTP-only cookies', () => {
+  const cookies = new Map();
+  const response = {
+    cookie(name, value, options) {
+      cookies.set(name, { value, options });
+    }
+  };
+  setSessionCookies(response, { access_token: 'access-token', refresh_token: 'refresh-token', expires_in: 3600 });
+
+  assert.equal(cookies.get('hostelmania_access').value, 'access-token');
+  assert.equal(cookies.get('hostelmania_refresh').value, 'refresh-token');
+  assert.equal(cookies.get('hostelmania_access').options.httpOnly, true);
+  assert.equal(cookies.get('hostelmania_refresh').options.httpOnly, true);
+});
+
+test('Supabase sessions without both tokens are rejected', () => {
+  assert.throws(() => setSessionCookies({ cookie() {} }, { access_token: 'access-token' }), /complete session/);
 });
 
 test('payment callbacks can be posted by the provider without a browser Origin header', async () => {

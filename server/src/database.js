@@ -1,65 +1,42 @@
-import mongoose from 'mongoose';
+import { getSupabaseAdmin } from '../supabase.js';
 
-let connectionAttempt;
-let disconnecting = false;
+let connected = false;
 
 export function databaseErrorCode(error) {
-  const servers = error?.reason?.servers;
-  const codes = servers instanceof Map
-    ? [...servers.values()].map(server => server.error?.cause?.code || server.error?.code).filter(Boolean)
-    : [];
-  return [...new Set(codes)].join(',') || error?.cause?.code || error?.code || '';
+  return String(error?.code || error?.cause?.code || '');
 }
 
-mongoose.connection.on('error', error => {
-  console.error('MongoDB connection error:', error.name, databaseErrorCode(error));
-});
-
-mongoose.connection.on('disconnected', () => {
-  if (!disconnecting) console.error('MongoDB disconnected.');
-});
-
 export async function connectDatabase() {
-  if (!process.env.MONGODB_URI) {
-    throw new Error('MONGODB_URI is required. Set it in the root .env file or backend environment.');
+  const client = getSupabaseAdmin();
+  const [categoriesResult, usersResult] = await Promise.all([
+    client.from('categories').select('id').limit(1),
+    client.from('users').select('id').limit(1)
+  ]);
+  const error = categoriesResult.error || usersResult.error;
+  if (error) {
+    connected = false;
+    throw error;
   }
-  const dbName = (process.env.MONGODB_DB_NAME || 'hostelmania').trim();
-  if (!dbName) throw new Error('MONGODB_DB_NAME cannot be empty.');
-  if (mongoose.connection.readyState === 1) {
-    if (mongoose.connection.name !== dbName) throw new Error('Mongoose is already connected to a different database.');
-    return mongoose.connection;
-  }
-  if (!connectionAttempt) {
-    connectionAttempt = mongoose.connect(process.env.MONGODB_URI, {
-      dbName,
-      serverSelectionTimeoutMS: 10000
-    });
-  }
-  try {
-    await connectionAttempt;
-    return mongoose.connection;
-  } finally {
-    connectionAttempt = undefined;
-  }
+  connected = true;
+  return true;
 }
 
 export async function checkDatabaseConnection() {
-  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) return false;
   try {
-    await mongoose.connection.db.command({ ping: 1 });
+    await connectDatabase();
     return true;
   } catch (error) {
-    console.error('MongoDB health check failed:', error.name, databaseErrorCode(error));
+    connected = false;
+    const code = databaseErrorCode(error);
+    console.error('Supabase database health check failed:', error.name, code);
     return false;
   }
 }
 
+export function isDatabaseReady() {
+  return connected;
+}
+
 export async function disconnectDatabase() {
-  if (mongoose.connection.readyState === 0) return;
-  disconnecting = true;
-  try {
-    await mongoose.disconnect();
-  } finally {
-    disconnecting = false;
-  }
+  connected = false;
 }

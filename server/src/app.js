@@ -3,19 +3,22 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
-import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { Category, Dish, GroupOrder, MealBundle, Order, PlatformSetting, Promotion, Restaurant, Review, ReviewReport, User } from './models.js';
-import { clearSessionCookie, publicUser, requireAdmin, requireCustomer, requireRestaurantOwner, requireUser, setSessionCookie } from './auth.js';
+import { profileFromRow, publicUser, requireAdmin, requireCustomer, requireRestaurantOwner, requireUser, revokeSession, setSessionCookies } from './auth.js';
 import { publishOrderUpdate, streamOrderEvents } from './orderEvents.js';
 import { sendOrderEmail } from './notifications.js';
-import { checkDatabaseConnection } from './database.js';
+import { checkDatabaseConnection, isDatabaseReady } from './database.js';
 import { createSslCommerzSession, getSslCommerzConfig, matchesSslCommerzPayment, PaymentGatewayError, validateSslCommerzPayment } from './sslcommerz.js';
+import { createSupabaseAuthClient, getSupabaseAdmin } from '../supabase.js';
 
 const app = express();
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
-const validId = value => mongoose.isValidObjectId(value);
+const validId = value => typeof value === 'string' && (
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  || mongoose.isValidObjectId(value)
+);
 const cleanString = value => typeof value === 'string' ? value.trim() : '';
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const studentRoles = ['student', 'customer'];
@@ -86,8 +89,8 @@ app.use('/api', (req, res, next) => {
   if (/^\/payments\/sslcommerz\/(?:success|fail|cancel|ipn)$/.test(path) && !cleanString(req.body?.tran_id)) return next();
 
   const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty$)/.test(path);
-  if (requiresAuthentication && !req.cookies?.hostelmania_session) return next();
-  if (mongoose.connection.readyState !== 1) {
+  if (requiresAuthentication && !req.cookies?.hostelmania_access && !req.cookies?.hostelmania_refresh) return next();
+  if (!isDatabaseReady()) {
     return res.status(503).json({ message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.' });
   }
   return next();
@@ -383,45 +386,134 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const role = req.body.role === 'restaurant_owner' ? 'restaurant_owner' : 'student';
   const referralCode = cleanString(req.body.referralCode).toUpperCase();
   const password = req.body.password;
-  if (!username || username.length < 3 || !firstName || !lastName || !email || !phone || typeof password !== 'string' || password.length < 8) {
+  if (!/^[a-z0-9_]{3,30}$/.test(username) || !firstName || !lastName || !email || !phone || typeof password !== 'string' || password.length < 8) {
     return res.status(400).json({ message: 'Enter all required details and use a password with at least 8 characters.' });
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ message: 'Enter a valid email address.' });
   let referrer = null;
   if (role === 'student' && referralCode) {
-    referrer = await User.findOne({ referralCode, role: { $in: studentRoles }, isActive: true }).select('_id');
+    const { data, error } = await getSupabaseAdmin()
+      .from('users')
+      .select('id')
+      .eq('referral_code', referralCode)
+      .in('role', studentRoles)
+      .eq('is_active', true)
+      .maybeSingle();
+    if (error) throw error;
+    referrer = data;
     if (!referrer) return res.status(400).json({ message: 'That student referral code is not valid.' });
   }
-  const existing = await User.findOne({ $or: [{ username }, { email }] });
-  if (existing) return res.status(409).json({ message: 'That username or email is already registered.' });
-  const user = await User.create({
-    username, firstName, lastName, email, phone, address,
-    passwordHash: await bcrypt.hash(password, 12),
-    role,
-    ...(role === 'student' ? { referralCode: `HM${randomBytes(5).toString('hex').toUpperCase()}` } : {}),
-    referredBy: referrer?.id || null
+  const [usernameResult, emailResult] = await Promise.all([
+    getSupabaseAdmin().from('users').select('id').eq('username', username).maybeSingle(),
+    getSupabaseAdmin().from('users').select('id').eq('email', email).maybeSingle()
+  ]);
+  if (usernameResult.error) throw usernameResult.error;
+  if (emailResult.error) throw emailResult.error;
+  if (usernameResult.data || emailResult.data) {
+    return res.status(409).json({ message: 'That username or email is already registered.' });
+  }
+
+  const referralCodeForUser = role === 'student' ? `HM${randomBytes(5).toString('hex').toUpperCase()}` : '';
+  const { data: created, error: createError } = await getSupabaseAdmin().auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+    user_metadata: {
+      username,
+      firstName,
+      lastName,
+      phone,
+      address
+    }
   });
-  setSessionCookie(res, user.id);
-  return res.status(201).json({ user: publicUser(user) });
+  if (createError) {
+    if (['email_exists', 'user_already_exists'].includes(createError.code)) {
+      return res.status(409).json({ message: 'That username or email is already registered.' });
+    }
+    throw createError;
+  }
+  if (!created?.user) throw new Error('Supabase Auth did not return the created user.');
+
+  const { error: profileUpdateError } = await getSupabaseAdmin()
+    .from('users')
+    .update({
+      role,
+      referral_code: referralCodeForUser || null,
+      referred_by: referrer?.id || null
+    })
+    .eq('id', created.user.id);
+  if (profileUpdateError) {
+    const { error: deleteError } = await getSupabaseAdmin().auth.admin.deleteUser(created.user.id);
+    if (deleteError) console.error('Could not roll back Supabase Auth user after profile setup failed:', deleteError.code || deleteError.name);
+    throw profileUpdateError;
+  }
+
+  const { data: profile, error: profileError } = await getSupabaseAdmin()
+    .from('users')
+    .select('*')
+    .eq('id', created.user.id)
+    .maybeSingle();
+  if (profileError || !profile) {
+    const { error: deleteError } = await getSupabaseAdmin().auth.admin.deleteUser(created.user.id);
+    if (deleteError) console.error('Could not roll back Supabase Auth user after profile lookup failed:', deleteError.code || deleteError.name);
+    if (profileError) throw profileError;
+    throw new Error('Supabase Auth user profile was not created by the database trigger.');
+  }
+
+  const { data: signedIn, error: signInError } = await createSupabaseAuthClient().auth.signInWithPassword({ email, password });
+  if (signInError || !signedIn.session) {
+    if (created.user) {
+      const { error: deleteError } = await getSupabaseAdmin().auth.admin.deleteUser(created.user.id);
+      if (deleteError) console.error('Could not roll back Supabase Auth user after registration failed:', deleteError.code || deleteError.name);
+    }
+    if (signInError) console.error('Supabase sign-in after registration failed:', signInError.code || signInError.name);
+    return res.status(503).json({ message: 'Account created, but sign-in could not be completed. Please try signing in.' });
+  }
+  setSessionCookies(res, signedIn.session);
+  return res.status(201).json({ user: publicUser(profileFromRow(profile)) });
 }));
 
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
   const identity = cleanString(req.body.identity).toLowerCase();
   const password = req.body.password;
   if (!identity || typeof password !== 'string') return res.status(400).json({ message: 'Enter your username/email and password.' });
-  const user = await User.findOne({ $or: [{ username: identity }, { email: identity }] }).select('+passwordHash');
-  if (!user || !user.isActive || !(await bcrypt.compare(password, user.passwordHash))) {
+  let email = identity;
+  if (!identity.includes('@')) {
+    const { data: userByUsername, error } = await getSupabaseAdmin()
+      .from('users')
+      .select('email')
+      .eq('username', identity)
+      .maybeSingle();
+    if (error) throw error;
+    if (!userByUsername) return res.status(401).json({ message: 'The username/email or password is incorrect.' });
+    email = userByUsername.email;
+  }
+  const { data: signedIn, error: signInError } = await createSupabaseAuthClient().auth.signInWithPassword({ email, password });
+  if (signInError || !signedIn.user || !signedIn.session) {
     return res.status(401).json({ message: 'The username/email or password is incorrect.' });
   }
-  if (user.role === 'courier') return res.status(403).json({ message: 'Courier access has been retired. Please contact HostelMania support.' });
-  setSessionCookie(res, user.id);
-  return res.json({ user: publicUser(user) });
+  const { data: profile, error } = await getSupabaseAdmin()
+    .from('users')
+    .select('*')
+    .eq('id', signedIn.user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!profile || !profile.is_active) {
+    await getSupabaseAdmin().auth.admin.signOut(signedIn.session.access_token, 'global');
+    return res.status(401).json({ message: 'The username/email or password is incorrect.' });
+  }
+  if (profile.role === 'courier') {
+    await getSupabaseAdmin().auth.admin.signOut(signedIn.session.access_token, 'global');
+    return res.status(403).json({ message: 'Courier access has been retired. Please contact HostelMania support.' });
+  }
+  setSessionCookies(res, signedIn.session);
+  return res.json({ user: publicUser(profileFromRow(profile)) });
 }));
 
-app.post('/api/auth/logout', (req, res) => {
-  clearSessionCookie(res);
+app.post('/api/auth/logout', asyncRoute(async (req, res) => {
+  await revokeSession(req, res);
   res.status(204).end();
-});
+}));
 
 app.get('/api/auth/me', requireUser, (req, res) => res.json({ user: publicUser(req.user) }));
 
