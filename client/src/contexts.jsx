@@ -3,6 +3,62 @@ import { api } from './api.js';
 
 const AuthContext = createContext(null);
 const CartContext = createContext(null);
+const LocaleContext = createContext(null);
+
+const bengali = {
+  Home: 'হোম',
+  Restaurants: 'রেস্তোরাঁ',
+  'My orders': 'আমার অর্ডার',
+  'Your orders': 'আপনার অর্ডার',
+  Cart: 'কার্ট',
+  'Sign in': 'সাইন ইন',
+  'Sign out': 'সাইন আউট',
+  'Owner dashboard': 'রেস্টুরেন্ট ড্যাশবোর্ড',
+  'Partner with us': 'আমাদের সাথে যুক্ত হোন',
+  Explore: 'ঘুরে দেখুন',
+  'Need a hand?': 'সাহায্য দরকার?',
+  'Find your next favorite': 'আপনার পছন্দের খাবার খুঁজুন',
+  'All restaurants': 'সব রেস্তোরাঁ',
+  'Search restaurants, cuisines, or locations': 'রেস্তোরাঁ, খাবার বা এলাকা খুঁজুন',
+  'Maximum meal price': 'সর্বোচ্চ খাবারের দাম',
+  'Offers pickup': 'নিজে সংগ্রহ করা যাবে',
+  'Accepting orders now': 'এখন অর্ডার নিচ্ছে',
+  'On the menu': 'মেনুতে আছে',
+  'Your bag': 'আপনার ব্যাগ',
+  'Your orders.': 'আপনার অর্ডার',
+  'Place my order': 'অর্ডার নিশ্চিত করুন',
+  'Delivery address': 'ডেলিভারির ঠিকানা',
+  'How would you like to get it?': 'কীভাবে খাবারটি পেতে চান?',
+  'Schedule for (optional)': 'সময় নির্ধারণ করুন (ঐচ্ছিক)',
+  'Good food, better together': 'একসাথে খাবার আরও ভালো',
+  'Copy invite link': 'আমন্ত্রণের লিংক কপি করুন',
+  'Sales insights': 'বিক্রির তথ্য',
+  'Review reports': 'রিভিউ রিপোর্ট'
+};
+
+function readLanguage() {
+  try { return localStorage.getItem('hostelmania-language') === 'bn' ? 'bn' : 'en'; }
+  catch { return 'en'; }
+}
+
+export function LocaleProvider({ children }) {
+  const [language, setLanguage] = useState(readLanguage);
+  useEffect(() => {
+    document.documentElement.lang = language === 'bn' ? 'bn' : 'en';
+    try { localStorage.setItem('hostelmania-language', language); }
+    catch (error) { console.error('Could not save the language preference:', error); }
+  }, [language]);
+  const value = useMemo(() => ({
+    language,
+    setLanguage,
+    t: text => language === 'bn' ? bengali[text] || text : text
+  }), [language]);
+  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+}
+
+export function useLocale() {
+  return useContext(LocaleContext);
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);

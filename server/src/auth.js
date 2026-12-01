@@ -73,6 +73,7 @@ export function publicUser(user) {
     phone: user.phone,
     address: user.address,
     role: user.role === 'customer' ? 'student' : user.role,
+    referralCode: user.referralCode || '',
     loyaltyPoints: user.loyaltyPoints || 0,
     isActive: user.isActive
   };

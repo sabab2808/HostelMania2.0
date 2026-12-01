@@ -28,6 +28,16 @@ test('health endpoint reports a disconnected database as degraded', async () => 
   });
 });
 
+test('database-backed catalog requests report temporary unavailability when disconnected', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/categories`);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {
+      message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.'
+    });
+  });
+});
+
 test('payment availability reports configuration without exposing credentials', async () => {
   await withServer(async baseUrl => {
     const response = await fetch(`${baseUrl}/api/payments/availability`);
@@ -77,6 +87,15 @@ test('owner workspace requires a signed-in account', async () => {
     const response = await fetch(`${baseUrl}/api/owner/restaurants`);
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { message: 'Please sign in to continue.' });
+  });
+});
+
+test('referral endpoints require a signed-in account', async () => {
+  await withServer(async baseUrl => {
+    const studentResponse = await fetch(`${baseUrl}/api/me/referral`);
+    const adminResponse = await fetch(`${baseUrl}/api/admin/settings/referrals`);
+    assert.equal(studentResponse.status, 401);
+    assert.equal(adminResponse.status, 401);
   });
 });
 

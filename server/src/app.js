@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
-import { Category, Dish, Order, Restaurant, Review, User } from './models.js';
+import { Category, Dish, GroupOrder, MealBundle, Order, PlatformSetting, Promotion, Restaurant, Review, ReviewReport, User } from './models.js';
 import { clearSessionCookie, publicUser, requireAdmin, requireCustomer, requireRestaurantOwner, requireUser, setSessionCookie } from './auth.js';
 import { publishOrderUpdate, streamOrderEvents } from './orderEvents.js';
 import { sendOrderEmail } from './notifications.js';
@@ -78,6 +78,41 @@ app.get('/api/payments/availability', (req, res, next) => {
   }
 });
 
+app.use('/api', (req, res, next) => {
+  const path = req.path;
+  if (path === '/health' || path === '/payments/availability' || path === '/auth/logout') return next();
+  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
+  if (!usesDatabase) return next();
+  if (/^\/payments\/sslcommerz\/(?:success|fail|cancel|ipn)$/.test(path) && !cleanString(req.body?.tran_id)) return next();
+
+  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty$)/.test(path);
+  if (requiresAuthentication && !req.cookies?.hostelmania_session) return next();
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.' });
+  }
+  return next();
+});
+
+app.post('/api/promotions/validate', asyncRoute(async (req, res) => {
+  const restaurantId = req.body.restaurantId;
+  const code = cleanString(req.body.code).toUpperCase();
+  const subtotal = Number(req.body.subtotal);
+  if (!validId(restaurantId) || !/^[A-Z0-9_-]{3,24}$/.test(code) || !Number.isFinite(subtotal) || subtotal < 0) {
+    return res.status(400).json({ message: 'Enter a valid promotion code and order subtotal.' });
+  }
+  const now = new Date();
+  const promotion = await Promotion.findOne({
+    restaurant: restaurantId, code, isActive: true, startsAt: { $lte: now }, endsAt: { $gt: now },
+    $or: [{ maxRedemptions: null }, { $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] } }]
+  }).select('discountType discountValue minimumOrder');
+  if (!promotion) return res.status(404).json({ message: 'That promotion is unavailable or has reached its limit.' });
+  if (subtotal < promotion.minimumOrder) return res.status(400).json({ message: 'Your subtotal does not meet this promotion’s minimum order.' });
+  const discount = promotion.discountType === 'percentage'
+    ? Number(Math.min(subtotal, subtotal * promotion.discountValue / 100).toFixed(2))
+    : Number(Math.min(subtotal, promotion.discountValue).toFixed(2));
+  res.json({ code, discount, message: `Promotion applied: ৳${discount.toFixed(2)} off.` });
+}));
+
 function calculateOrderItems(items) {
   if (!Array.isArray(items) || items.length === 0) throw new PaymentGatewayError('Your cart and delivery address are required.', 400);
   const quantities = new Map();
@@ -93,12 +128,21 @@ function calculateOrderItems(items) {
   return quantities;
 }
 
-async function createOrderForUser(user, body, method) {
+async function createOrderForUser(user, body, method, groupOrderId = null) {
+  if (body.fulfillmentMethod !== undefined && !['delivery', 'pickup'].includes(body.fulfillmentMethod)) {
+    throw new PaymentGatewayError('Choose delivery or restaurant pickup.', 400);
+  }
+  const fulfillmentMethod = body.fulfillmentMethod === 'pickup' ? 'pickup' : 'delivery';
+  const pickupPoint = cleanString(body.pickupPoint);
   const deliveryAddress = cleanString(body.deliveryAddress);
   const deliveryCity = cleanString(body.deliveryCity);
   const deliveryArea = cleanString(body.deliveryArea);
-  if (!deliveryAddress) throw new PaymentGatewayError('Your delivery address is required.', 400);
+  if (fulfillmentMethod === 'delivery' && !deliveryAddress) throw new PaymentGatewayError('Your delivery address is required.', 400);
   if (deliveryArea.length > 80) throw new PaymentGatewayError('Choose a valid hostel or neighborhood.', 400);
+  const scheduledFor = body.scheduledFor ? new Date(body.scheduledFor) : null;
+  if (scheduledFor && (!Number.isFinite(scheduledFor.getTime()) || scheduledFor.getTime() < Date.now() + 60 * 60 * 1000)) {
+    throw new PaymentGatewayError('Scheduled orders must be placed at least one hour ahead.', 400);
+  }
   if (method === 'sslcommerz' && !deliveryCity) {
     throw new PaymentGatewayError('Enter your city or district for online payment.', 400);
   }
@@ -111,10 +155,17 @@ async function createOrderForUser(user, body, method) {
   if (dishes.some(dish => dish.restaurant.toString() !== restaurantId)) {
     throw new PaymentGatewayError('Please place separate orders for dishes from different restaurants.', 400);
   }
-  const restaurant = await Restaurant.findOne({ _id: restaurantId, isActive: true, isPublished: { $ne: false } }).select('owner serviceAreas');
+  const restaurant = await Restaurant.findOne({ _id: restaurantId, isActive: true, isPublished: { $ne: false } })
+    .select('owner serviceAreas pickupPoints isAcceptingOrders verificationStatus preparationMinutes minimumOrder deliveryFee');
   if (!restaurant) throw new PaymentGatewayError('This restaurant is not currently accepting orders.', 409);
-  if (restaurant.serviceAreas.length && !restaurant.serviceAreas.some(area => area.toLocaleLowerCase() === deliveryArea.toLocaleLowerCase())) {
+  if (!restaurant.isAcceptingOrders || (restaurant.owner && restaurant.verificationStatus !== 'approved')) {
+    throw new PaymentGatewayError('This restaurant is not currently accepting orders.', 409);
+  }
+  if (fulfillmentMethod === 'delivery' && restaurant.serviceAreas.length && !restaurant.serviceAreas.some(area => area.toLocaleLowerCase() === deliveryArea.toLocaleLowerCase())) {
     throw new PaymentGatewayError('Choose a hostel or neighborhood this restaurant serves.', 400);
+  }
+  if (fulfillmentMethod === 'pickup' && !restaurant.pickupPoints.some(point => point.toLocaleLowerCase() === pickupPoint.toLocaleLowerCase())) {
+    throw new PaymentGatewayError('Choose a pickup point offered by this restaurant.', 400);
   }
   const orderItems = dishes.map(dish => ({
     dish: dish.id,
@@ -123,6 +174,28 @@ async function createOrderForUser(user, body, method) {
     quantity: quantities.get(dish.id)
   }));
   const subtotal = Number(orderItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0).toFixed(2));
+  if (subtotal < restaurant.minimumOrder) {
+    throw new PaymentGatewayError(`This restaurant requires a minimum order of ৳${restaurant.minimumOrder.toFixed(2)}.`, 400);
+  }
+  const deliveryFee = fulfillmentMethod === 'delivery' ? restaurant.deliveryFee : 0;
+  const promotionCode = cleanString(body.promotionCode).toUpperCase();
+  let promotion = null;
+  let promotionDiscountAmount = 0;
+  if (promotionCode) {
+    promotion = await Promotion.findOne({
+      restaurant: restaurantId,
+      code: promotionCode,
+      isActive: true,
+      startsAt: { $lte: new Date() },
+      endsAt: { $gt: new Date() },
+      $or: [{ maxRedemptions: null }, { $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] } }]
+    });
+    if (!promotion) throw new PaymentGatewayError('That promotion is unavailable or has reached its redemption limit.', 400);
+    if (subtotal < promotion.minimumOrder) throw new PaymentGatewayError('Your subtotal does not meet this promotion’s minimum order.', 400);
+    promotionDiscountAmount = promotion.discountType === 'percentage'
+      ? Number(Math.min(subtotal, subtotal * promotion.discountValue / 100).toFixed(2))
+      : Number(Math.min(subtotal, promotion.discountValue).toFixed(2));
+  }
   const redeem = body.redeemPoints === true;
   const requestedPoints = redeem ? Number(body.pointsToRedeem) : 0;
   if (!Number.isInteger(requestedPoints) || requestedPoints < 0 || (redeem && requestedPoints === 0)) {
@@ -136,7 +209,8 @@ async function createOrderForUser(user, body, method) {
     throw new PaymentGatewayError('Points can cover up to 50% of your food subtotal.', 400);
   }
   const discountAmount = Number((requestedPoints * 0.5).toFixed(2));
-  const total = Number((subtotal - discountAmount).toFixed(2));
+  promotionDiscountAmount = Number(Math.min(promotionDiscountAmount, Math.max(0, subtotal + deliveryFee - discountAmount)).toFixed(2));
+  const total = Number((subtotal + deliveryFee - discountAmount - promotionDiscountAmount).toFixed(2));
   if (method === 'sslcommerz' && (total < 10 || total > 500000)) {
     throw new PaymentGatewayError('Online checkout accepts totals from ৳10 to ৳500,000. Adjust your order or choose cash on delivery.', 400);
   }
@@ -152,17 +226,42 @@ async function createOrderForUser(user, body, method) {
     debitedPoints = true;
   }
   let order;
+  let promotionClaimed = false;
   try {
+    if (promotion) {
+      const claimedPromotion = await Promotion.findOneAndUpdate(
+        {
+          _id: promotion._id,
+          isActive: true,
+          startsAt: { $lte: new Date() },
+          endsAt: { $gt: new Date() },
+          $or: [{ maxRedemptions: null }, { $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] } }]
+        },
+        { $inc: { redemptionCount: 1 } },
+        { new: true }
+      );
+      if (!claimedPromotion) throw new PaymentGatewayError('That promotion has just reached its redemption limit.', 409);
+      promotionClaimed = true;
+    }
     order = await Order.create({
       user: user.id,
       restaurant: restaurantId,
+      groupOrder: groupOrderId,
       items: orderItems,
+      subtotal,
       total,
+      deliveryFee,
       discountAmount,
+      promotionDiscountAmount,
+      promotionCode,
       loyaltyPointsRedeemed: requestedPoints,
       deliveryArea,
-      deliveryAddress,
+      deliveryAddress: fulfillmentMethod === 'pickup' ? `Pickup · ${pickupPoint}` : deliveryAddress,
       deliveryCity,
+      fulfillmentMethod,
+      pickupPoint: fulfillmentMethod === 'pickup' ? pickupPoint : '',
+      scheduledFor,
+      estimatedReadyAt: scheduledFor || new Date(Date.now() + restaurant.preparationMinutes * 60 * 1000),
       payment: {
         method,
         status: method === 'cod' ? 'not_required' : 'pending',
@@ -171,6 +270,10 @@ async function createOrderForUser(user, body, method) {
       statusHistory: [{ status: 'pending', note: 'Order received.' }]
     });
   } catch (error) {
+    if (promotionClaimed) {
+      const released = await Promotion.updateOne({ _id: promotion._id, redemptionCount: { $gt: 0 } }, { $inc: { redemptionCount: -1 } });
+      if (released.matchedCount !== 1) throw new Error('Failed to restore the promotion redemption after order creation failed.');
+    }
     if (debitedPoints) {
       const refund = await User.updateOne({ _id: user.id }, { $inc: { loyaltyPoints: requestedPoints } });
       if (refund.matchedCount !== 1) throw new Error('Failed to restore loyalty points after order creation failed.');
@@ -184,7 +287,10 @@ async function createOrderForUser(user, body, method) {
 
 async function publishOrderUpdateToParticipants(order, additionalUserIds = [], options = {}) {
   const restaurant = await Restaurant.findById(order.restaurant).select('owner').lean();
-  publishOrderUpdate(order.user, order, [order.courier, restaurant?.owner, ...additionalUserIds], options);
+  const groupParticipants = order.groupOrder
+    ? await GroupOrder.distinct('participants.user', { _id: order.groupOrder })
+    : [];
+  publishOrderUpdate(order.user, order, [order.courier, restaurant?.owner, ...groupParticipants, ...additionalUserIds], options);
 }
 
 async function refundRedeemedPoints(order) {
@@ -199,6 +305,24 @@ async function refundRedeemedPoints(order) {
     await Order.updateOne({ _id: order._id }, { $set: { loyaltyPointsRefunded: false } });
     throw new Error('Could not restore loyalty points for the cancelled order.');
   }
+}
+
+async function releasePromotionRedemption(order) {
+  if (!order.promotionCode || order.promotionRedemptionReleased) return;
+  const claim = await Order.updateOne(
+    { _id: order._id, promotionRedemptionReleased: false },
+    { $set: { promotionRedemptionReleased: true } }
+  );
+  if (!claim.modifiedCount) return;
+  const release = await Promotion.updateOne(
+    { restaurant: order.restaurant, code: order.promotionCode, redemptionCount: { $gt: 0 } },
+    { $inc: { redemptionCount: -1 } }
+  );
+  if (release.matchedCount !== 1) {
+    await Order.updateOne({ _id: order._id }, { $set: { promotionRedemptionReleased: false } });
+    throw new Error('Could not restore the promotion redemption for the cancelled order.');
+  }
+  order.promotionRedemptionReleased = true;
 }
 
 async function awardLoyaltyPoints(order) {
@@ -217,6 +341,23 @@ async function awardLoyaltyPoints(order) {
   }
   order.loyaltyPointsAwarded = true;
   order.loyaltyPointsEarned = earned;
+}
+
+async function awardReferralReward(order) {
+  const setting = await PlatformSetting.findOne({ key: 'referralRewardPoints' }).select('value').lean();
+  const rewardPoints = Number(setting?.value || 0);
+  if (!Number.isInteger(rewardPoints) || rewardPoints <= 0) return;
+  const referredStudent = await User.findOneAndUpdate(
+    { _id: order.user, referredBy: { $ne: null }, referralRewardAwarded: false },
+    { $set: { referralRewardAwarded: true } },
+    { new: true }
+  ).select('referredBy');
+  if (!referredStudent) return;
+  const credited = await User.updateOne({ _id: referredStudent.referredBy, isActive: true }, { $inc: { loyaltyPoints: rewardPoints } });
+  if (credited.matchedCount !== 1) {
+    await User.updateOne({ _id: order.user }, { $set: { referralRewardAwarded: false } });
+    throw new Error('Could not credit the configured student referral reward.');
+  }
 }
 
 function notifyCustomerByEmail(order, subject, detail) {
@@ -240,17 +381,25 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const phone = cleanString(req.body.phone);
   const address = cleanString(req.body.address);
   const role = req.body.role === 'restaurant_owner' ? 'restaurant_owner' : 'student';
+  const referralCode = cleanString(req.body.referralCode).toUpperCase();
   const password = req.body.password;
   if (!username || username.length < 3 || !firstName || !lastName || !email || !phone || typeof password !== 'string' || password.length < 8) {
     return res.status(400).json({ message: 'Enter all required details and use a password with at least 8 characters.' });
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ message: 'Enter a valid email address.' });
+  let referrer = null;
+  if (role === 'student' && referralCode) {
+    referrer = await User.findOne({ referralCode, role: { $in: studentRoles }, isActive: true }).select('_id');
+    if (!referrer) return res.status(400).json({ message: 'That student referral code is not valid.' });
+  }
   const existing = await User.findOne({ $or: [{ username }, { email }] });
   if (existing) return res.status(409).json({ message: 'That username or email is already registered.' });
   const user = await User.create({
     username, firstName, lastName, email, phone, address,
     passwordHash: await bcrypt.hash(password, 12),
-    role
+    role,
+    ...(role === 'student' ? { referralCode: `HM${randomBytes(5).toString('hex').toUpperCase()}` } : {}),
+    referredBy: referrer?.id || null
   });
   setSessionCookie(res, user.id);
   return res.status(201).json({ user: publicUser(user) });
@@ -302,6 +451,16 @@ app.get('/api/restaurants', asyncRoute(async (req, res) => {
   const area = cleanString(req.query.area);
   if (area.length > 80) return res.status(400).json({ message: 'Choose a valid hostel or neighborhood.' });
   if (area) filter.serviceAreas = { $regex: `^${escapeRegex(area)}$`, $options: 'i' };
+  if (req.query.pickup === 'true') filter.pickupPoints = { $exists: true, $ne: [] };
+  if (req.query.accepting === 'true') filter.isAcceptingOrders = true;
+  const maxPrice = Number(req.query.maxPrice);
+  if (req.query.maxPrice !== undefined && (!Number.isFinite(maxPrice) || maxPrice < 0)) {
+    return res.status(400).json({ message: 'Enter a valid maximum meal price.' });
+  }
+  if (req.query.maxPrice !== undefined) {
+    const restaurantIds = await Dish.distinct('restaurant', { isAvailable: true, price: { $lte: maxPrice } });
+    filter._id = { $in: restaurantIds };
+  }
   const restaurants = await Restaurant.find(filter).sort({ name: 1 }).populate('category', 'name').lean();
   const summaries = await Review.aggregate([
     { $match: { restaurant: { $in: restaurants.map(restaurant => restaurant._id) } } },
@@ -334,12 +493,159 @@ app.get('/api/restaurants/:id/dishes', asyncRoute(async (req, res) => {
 
 app.get('/api/orders/events', requireUser, requireCustomer, streamOrderEvents);
 
+app.post('/api/group-orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  if (!validId(req.body.restaurantId)) return res.status(400).json({ message: 'Choose a valid restaurant.' });
+  const restaurant = await Restaurant.findOne({
+    _id: req.body.restaurantId, isActive: true, isPublished: { $ne: false },
+    isAcceptingOrders: true, verificationStatus: { $in: ['approved', null] }
+  }).select('serviceAreas');
+  if (!restaurant) return res.status(404).json({ message: 'This restaurant is not currently accepting group orders.' });
+  const deliveryArea = cleanString(req.body.deliveryArea);
+  if (deliveryArea.length > 80 || (restaurant.serviceAreas.length &&
+      !restaurant.serviceAreas.some(area => area.toLocaleLowerCase() === deliveryArea.toLocaleLowerCase()))) {
+    return res.status(400).json({ message: 'Choose a hostel or neighborhood this restaurant serves.' });
+  }
+  const group = await GroupOrder.create({
+    owner: req.user.id,
+    restaurant: restaurant.id,
+    inviteCode: randomBytes(9).toString('base64url'),
+    deliveryArea,
+    expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
+    participants: [{ user: req.user.id, items: [] }]
+  });
+  res.status(201).json({ inviteCode: group.inviteCode, expiresAt: group.expiresAt });
+}));
+
+app.get('/api/group-orders/:code', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const group = await GroupOrder.findOne({ inviteCode: req.params.code }).populate('restaurant', 'name address image serviceAreas');
+  if (!group || group.status !== 'open' || group.expiresAt <= new Date()) {
+    if (group?.status === 'open' && group.expiresAt <= new Date()) {
+      group.status = 'expired';
+      await group.save();
+    }
+    return res.status(404).json({ message: 'This group order has closed or expired.' });
+  }
+  res.json({
+    _id: group.id,
+    inviteCode: group.inviteCode,
+    owner: group.owner.toString(),
+    restaurant: group.restaurant,
+    deliveryArea: group.deliveryArea,
+    expiresAt: group.expiresAt,
+    participants: group.participants.map(participant => ({
+      user: participant.user.toString(),
+      itemCount: participant.items.reduce((sum, item) => sum + item.quantity, 0),
+      items: participant.items
+    }))
+  });
+}));
+
+app.post('/api/group-orders/:code/items', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const dishId = req.body.dishId;
+  const quantity = Number(req.body.quantity || 1);
+  if (!validId(dishId) || !Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+    return res.status(400).json({ message: 'Choose a valid menu item and quantity.' });
+  }
+  const group = await GroupOrder.findOne({ inviteCode: req.params.code, status: 'open', expiresAt: { $gt: new Date() } });
+  if (!group) return res.status(404).json({ message: 'This group order has closed or expired.' });
+  const dish = await Dish.findOne({ _id: dishId, restaurant: group.restaurant, isAvailable: true });
+  if (!dish) return res.status(404).json({ message: 'That menu item is no longer available for this group order.' });
+  let participant = group.participants.find(item => item.user.equals(req.user.id));
+  if (!participant) {
+    group.participants.push({ user: req.user.id, items: [] });
+    participant = group.participants[group.participants.length - 1];
+  }
+  const existing = participant.items.find(item => item.dish.equals(dish.id));
+  if (existing) {
+    if (existing.quantity + quantity > 50) return res.status(400).json({ message: 'A group member cannot add more than 50 of one dish.' });
+    existing.quantity += quantity;
+  } else {
+    participant.items.push({ dish: dish.id, name: dish.name, unitPrice: dish.price, quantity });
+  }
+  await group.save();
+  res.json({ participants: group.participants.length });
+}));
+
+app.post('/api/group-orders/:code/checkout', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const group = await GroupOrder.findOneAndUpdate(
+    { inviteCode: req.params.code, owner: req.user.id, status: 'open', expiresAt: { $gt: new Date() } },
+    { $set: { status: 'checking_out' } },
+    { new: true }
+  );
+  if (!group) return res.status(409).json({ message: 'Only the organizer can check out an open group order.' });
+  const items = new Map();
+  for (const participant of group.participants) {
+    for (const item of participant.items) {
+      const current = items.get(String(item.dish)) || 0;
+      if (current + item.quantity > 50) {
+        await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'open' } });
+        return res.status(400).json({ message: 'The combined quantity of a dish cannot exceed 50.' });
+      }
+      items.set(String(item.dish), current + item.quantity);
+    }
+  }
+  if (!items.size) {
+    await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'open' } });
+    return res.status(400).json({ message: 'Add food to the group order before checkout.' });
+  }
+  try {
+    const order = await createOrderForUser(req.user, {
+      items: [...items].map(([dishId, quantity]) => ({ dishId, quantity })),
+      deliveryArea: group.deliveryArea,
+      deliveryAddress: cleanString(req.body.deliveryAddress),
+      fulfillmentMethod: 'delivery',
+      scheduledFor: req.body.scheduledFor
+    }, 'cod', group.id);
+    await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'checked_out', order: order.id } });
+    notifyCustomerByEmail(order, 'Your HostelMania group order is in', 'Your group order has been received by the restaurant.');
+    return res.status(201).json({ orderId: order.id });
+  } catch (error) {
+    await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'open' } });
+    throw error;
+  }
+}));
+
 app.get('/api/orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  const orders = await Order.find({ user: req.user.id }).sort({ createdAt: -1 })
+  const groups = await GroupOrder.find({ 'participants.user': req.user.id }).distinct('_id');
+  const orders = await Order.find({ $or: [{ user: req.user.id }, { groupOrder: { $in: groups } }] }).sort({ createdAt: -1 })
     .populate('restaurant', 'name').populate('courier', 'firstName').lean();
   const reviews = await Review.find({ user: req.user.id, order: { $in: orders.map(order => order._id) } }).lean();
   const reviewsByOrder = new Map(reviews.map(review => [String(review.order), review]));
   res.json(orders.map(order => ({ ...order, review: reviewsByOrder.get(String(order._id)) || null })));
+}));
+
+app.get('/api/me/favorites', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const user = await User.findById(req.user.id).select('favoriteRestaurants').populate({
+    path: 'favoriteRestaurants',
+    match: { isActive: true, isPublished: { $ne: false } },
+    populate: { path: 'category', select: 'name' }
+  }).lean();
+  res.json(user?.favoriteRestaurants || []);
+}));
+
+app.put('/api/me/favorites/:restaurantId', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  if (!validId(req.params.restaurantId)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const restaurant = await Restaurant.findOne({ _id: req.params.restaurantId, isActive: true, isPublished: { $ne: false } }).select('_id');
+  if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
+  const user = await User.findById(req.user.id).select('favoriteRestaurants');
+  const alreadySaved = user.favoriteRestaurants.some(id => id.equals(restaurant.id));
+  if (alreadySaved) user.favoriteRestaurants.pull(restaurant.id);
+  else user.favoriteRestaurants.addToSet(restaurant.id);
+  await user.save();
+  res.json({ favorite: !alreadySaved });
+}));
+
+app.get('/api/me/referral', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const [invites, setting] = await Promise.all([
+    User.countDocuments({ referredBy: req.user.id }),
+    PlatformSetting.findOne({ key: 'referralRewardPoints' }).select('value').lean()
+  ]);
+  res.json({
+    code: req.user.referralCode || '',
+    inviteUrl: `${process.env.CLIENT_URL || 'http://localhost:5173'}/register?ref=${encodeURIComponent(req.user.referralCode || '')}`,
+    invitedStudents: invites,
+    rewardPoints: Number(setting?.value || 0)
+  });
 }));
 
 app.get('/api/loyalty', requireUser, requireCustomer, (req, res) => {
@@ -359,6 +665,29 @@ app.get('/api/restaurants/:id/reviews', asyncRoute(async (req, res) => {
     { $group: { _id: null, average: { $avg: '$rating' }, count: { $sum: 1 } } }
   ]);
   res.json({ reviews, average: Number((summary?.average || 0).toFixed(1)), count: summary?.count || 0 });
+}));
+
+app.get('/api/restaurants/:id/promotions', asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const now = new Date();
+  const promotions = await Promotion.find({
+    restaurant: req.params.id, isActive: true, startsAt: { $lte: now }, endsAt: { $gt: now }
+  }).select('code discountType discountValue minimumOrder endsAt').lean();
+  res.json(promotions);
+}));
+
+app.get('/api/restaurants/:id/meal-bundles', asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  res.json(await MealBundle.find({ restaurant: req.params.id, isAvailable: true }).select('-owner').sort({ price: 1 }).lean());
+}));
+
+app.post('/api/reviews/:id/report', requireUser, asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid review id.' });
+  const reason = cleanString(req.body.reason);
+  if (reason.length < 10 || reason.length > 500) return res.status(400).json({ message: 'Explain the issue in 10 to 500 characters.' });
+  if (!await Review.exists({ _id: req.params.id })) return res.status(404).json({ message: 'Review not found.' });
+  const report = await ReviewReport.create({ review: req.params.id, reporter: req.user.id, reason });
+  res.status(201).json({ status: report.status });
 }));
 
 app.use('/api/owner', requireUser, requireRestaurantOwner);
@@ -386,6 +715,11 @@ app.post('/api/owner/restaurants', asyncRoute(async (req, res) => {
     openingDays: cleanString(body.openingDays),
     address: cleanString(body.address),
     serviceAreas: parseServiceAreas(body.serviceAreas),
+    pickupPoints: parseServiceAreas(body.pickupPoints),
+    minimumOrder: Number(body.minimumOrder || 0),
+    deliveryFee: Number(body.deliveryFee || 0),
+    preparationMinutes: Number(body.preparationMinutes || 30),
+    verificationStatus: 'pending',
     image: cleanString(body.image),
     isActive: true,
     isPublished: false
@@ -400,11 +734,17 @@ app.patch('/api/owner/restaurants/:id', asyncRoute(async (req, res) => {
     return res.status(400).json({ message: 'Restaurant name, category, and address are required.' });
   }
   const serviceAreas = parseServiceAreas(body.serviceAreas);
-  const existingRestaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id }).select('isPublished');
+  const existingRestaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id })
+    .select('isPublished verificationStatus name email phone website address');
   if (!existingRestaurant) return res.status(404).json({ message: 'Restaurant not found.' });
   if (existingRestaurant.isPublished && !serviceAreas.length) {
     return res.status(409).json({ message: 'Keep at least one service area on a published restaurant, or unpublish it first.' });
   }
+  const businessDetailsChanged = ['name', 'email', 'phone', 'website', 'address'].some(field => {
+    const value = cleanString(body[field]);
+    return value !== cleanString(existingRestaurant[field]);
+  });
+  const needsReview = businessDetailsChanged && existingRestaurant.verificationStatus === 'approved';
   const restaurant = await Restaurant.findOneAndUpdate(
     { _id: req.params.id, owner: req.user.id },
     {
@@ -418,6 +758,11 @@ app.patch('/api/owner/restaurants/:id', asyncRoute(async (req, res) => {
       openingDays: cleanString(body.openingDays),
       address: cleanString(body.address),
       serviceAreas,
+      pickupPoints: parseServiceAreas(body.pickupPoints),
+      minimumOrder: Number(body.minimumOrder || 0),
+      deliveryFee: Number(body.deliveryFee || 0),
+      preparationMinutes: Number(body.preparationMinutes || 30),
+      ...(needsReview ? { verificationStatus: 'pending', isPublished: false } : {}),
       image: cleanString(body.image)
     },
     { new: true, runValidators: true }
@@ -432,6 +777,9 @@ app.patch('/api/owner/restaurants/:id/publish', asyncRoute(async (req, res) => {
   const restaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id });
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
   if (req.body.isPublished) {
+    if (restaurant.verificationStatus !== 'approved') {
+      return res.status(409).json({ message: 'Your restaurant must be approved by an administrator before publishing.' });
+    }
     if (!restaurant.serviceAreas.length) return res.status(409).json({ message: 'Add at least one hostel or neighborhood before publishing.' });
     if (!await Dish.exists({ restaurant: restaurant.id, isAvailable: true })) {
       return res.status(409).json({ message: 'Add at least one available menu item before publishing.' });
@@ -440,6 +788,102 @@ app.patch('/api/owner/restaurants/:id/publish', asyncRoute(async (req, res) => {
   restaurant.isPublished = req.body.isPublished;
   await restaurant.save();
   res.json(restaurant);
+}));
+
+app.patch('/api/owner/restaurants/:id/operations', asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (typeof req.body.isAcceptingOrders !== 'boolean') return res.status(400).json({ message: 'Choose whether the restaurant is accepting orders.' });
+  const preparationMinutes = req.body.preparationMinutes === undefined ? undefined : Number(req.body.preparationMinutes);
+  if (preparationMinutes !== undefined && (!Number.isInteger(preparationMinutes) || preparationMinutes < 5 || preparationMinutes > 240)) {
+    return res.status(400).json({ message: 'Preparation time must be between 5 and 240 minutes.' });
+  }
+  const restaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id });
+  if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
+  restaurant.isAcceptingOrders = req.body.isAcceptingOrders;
+  if (preparationMinutes !== undefined) restaurant.preparationMinutes = preparationMinutes;
+  await restaurant.save();
+  res.json(restaurant);
+}));
+
+app.get('/api/owner/analytics', asyncRoute(async (req, res) => {
+  const restaurantIds = await Restaurant.find({ owner: req.user.id }).distinct('_id');
+  const [summary] = await Order.aggregate([
+    { $match: { restaurant: { $in: restaurantIds }, status: 'closed' } },
+    { $group: { _id: null, orders: { $sum: 1 }, sales: { $sum: '$total' } } }
+  ]);
+  const popular = await Order.aggregate([
+    { $match: { restaurant: { $in: restaurantIds }, status: 'closed' } },
+    { $unwind: '$items' },
+    { $group: { _id: '$items.name', quantity: { $sum: '$items.quantity' }, sales: { $sum: { $multiply: ['$items.unitPrice', '$items.quantity'] } } } },
+    { $sort: { quantity: -1 } },
+    { $limit: 5 }
+  ]);
+  res.json({ completedOrders: summary?.orders || 0, sales: summary?.sales || 0, popularItems: popular });
+}));
+
+app.get('/api/owner/promotions', asyncRoute(async (req, res) => {
+  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
+  res.json(await Promotion.find({ restaurant: { $in: restaurants } }).populate('restaurant', 'name').sort({ createdAt: -1 }).lean());
+}));
+
+app.post('/api/owner/promotions', asyncRoute(async (req, res) => {
+  const body = req.body;
+  const restaurant = await Restaurant.findOne({ _id: body.restaurantId, owner: req.user.id, verificationStatus: 'approved' }).select('_id');
+  if (!restaurant) return res.status(404).json({ message: 'Approved restaurant not found.' });
+  const code = cleanString(body.code).toUpperCase();
+  const discountType = body.discountType;
+  const discountValue = Number(body.discountValue);
+  const startsAt = new Date(body.startsAt);
+  const endsAt = new Date(body.endsAt);
+  const minimumOrder = Number(body.minimumOrder || 0);
+  const maxRedemptions = body.maxRedemptions ? Number(body.maxRedemptions) : null;
+  if (!/^[A-Z0-9_-]{3,24}$/.test(code) || !['percentage', 'fixed'].includes(discountType) ||
+      !Number.isFinite(discountValue) || discountValue <= 0 ||
+      (discountType === 'percentage' && discountValue > 100) ||
+      !Number.isFinite(minimumOrder) || minimumOrder < 0 ||
+      !Number.isFinite(startsAt.getTime()) || !Number.isFinite(endsAt.getTime()) || endsAt <= startsAt ||
+      (maxRedemptions !== null && (!Number.isInteger(maxRedemptions) || maxRedemptions < 1))) {
+    return res.status(400).json({ message: 'Enter a valid code, discount, date range, and optional redemption limit.' });
+  }
+  const promotion = await Promotion.create({
+    restaurant: restaurant.id, owner: req.user.id, code, discountType, discountValue,
+    minimumOrder, startsAt, endsAt, maxRedemptions
+  });
+  res.status(201).json(promotion);
+}));
+
+app.delete('/api/owner/promotions/:id', asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid promotion id.' });
+  const restaurantIds = await Restaurant.find({ owner: req.user.id }).distinct('_id');
+  const promotion = await Promotion.findOneAndUpdate(
+    { _id: req.params.id, restaurant: { $in: restaurantIds } },
+    { $set: { isActive: false } },
+    { new: true }
+  );
+  if (!promotion) return res.status(404).json({ message: 'Promotion not found.' });
+  res.json(promotion);
+}));
+
+app.get('/api/owner/meal-bundles', asyncRoute(async (req, res) => {
+  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
+  res.json(await MealBundle.find({ restaurant: { $in: restaurants } }).populate('restaurant', 'name').sort({ createdAt: -1 }).lean());
+}));
+
+app.post('/api/owner/meal-bundles', asyncRoute(async (req, res) => {
+  const body = req.body;
+  const restaurant = await Restaurant.findOne({ _id: body.restaurantId, owner: req.user.id, verificationStatus: 'approved' }).select('_id');
+  const mealsIncluded = Number(body.mealsIncluded);
+  const price = Number(body.price);
+  const validityDays = Number(body.validityDays);
+  if (!restaurant || !cleanString(body.name) || !Number.isInteger(mealsIncluded) || mealsIncluded < 2 ||
+      mealsIncluded > 90 || !Number.isFinite(price) || price <= 0 ||
+      !Number.isInteger(validityDays) || validityDays < 1 || validityDays > 365) {
+    return res.status(400).json({ message: 'Provide an approved restaurant, bundle name, meal count, price, and validity period.' });
+  }
+  res.status(201).json(await MealBundle.create({
+    restaurant: restaurant.id, owner: req.user.id, name: cleanString(body.name),
+    description: cleanString(body.description), mealsIncluded, price, validityDays
+  }));
 }));
 
 app.get('/api/owner/restaurants/:id/dishes', asyncRoute(async (req, res) => {
@@ -461,6 +905,11 @@ app.post('/api/owner/dishes', asyncRoute(async (req, res) => {
     restaurant: restaurant.id,
     name: cleanString(body.name),
     description: cleanString(body.description),
+    ingredients: parseServiceAreas(body.ingredients),
+    allergens: parseServiceAreas(body.allergens),
+    dietaryTags: parseServiceAreas(body.dietaryTags),
+    spiceLevel: body.spiceLevel || 'none',
+    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
     price,
     image: cleanString(body.image)
   });
@@ -489,6 +938,11 @@ app.patch('/api/owner/dishes/:id', asyncRoute(async (req, res) => {
   currentDish.set({
     name: cleanString(body.name),
     description: cleanString(body.description),
+    ingredients: parseServiceAreas(body.ingredients),
+    allergens: parseServiceAreas(body.allergens),
+    dietaryTags: parseServiceAreas(body.dietaryTags),
+    spiceLevel: body.spiceLevel || 'none',
+    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
     price,
     image: cleanString(body.image),
     isAvailable: body.isAvailable !== false
@@ -543,10 +997,24 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   const previousStatus = order.status;
   order.status = status;
   if (status === 'rejected' && order.payment.status === 'pending') order.payment.status = 'cancelled';
+  if (status === 'in process') {
+    const restaurant = await Restaurant.findById(order.restaurant).select('preparationMinutes');
+    const suppliedEta = req.body.estimatedReadyAt ? new Date(req.body.estimatedReadyAt) : null;
+    if (suppliedEta && (!Number.isFinite(suppliedEta.getTime()) || suppliedEta <= new Date())) {
+      return res.status(400).json({ message: 'Choose a preparation estimate in the future.' });
+    }
+    order.estimatedReadyAt = suppliedEta || order.scheduledFor || new Date(Date.now() + (restaurant?.preparationMinutes || 30) * 60 * 1000);
+  }
   order.statusHistory.push({ status, note: cleanString(req.body.note) });
   await order.save();
-  if (status === 'closed') await awardLoyaltyPoints(order);
-  if (status === 'rejected') await refundRedeemedPoints(order);
+  if (status === 'closed') {
+    await awardLoyaltyPoints(order);
+    await awardReferralReward(order);
+  }
+  if (status === 'rejected') {
+    await refundRedeemedPoints(order);
+    await releasePromotionRedemption(order);
+  }
   await publishOrderUpdateToParticipants(order);
   const detail = {
     'in process': 'The restaurant accepted your order and is preparing it.',
@@ -576,6 +1044,7 @@ app.post('/api/payments/sslcommerz', requireUser, requireCustomer, asyncRoute(as
     order.statusHistory.push({ status: 'rejected', note: 'Online payment checkout could not be started.' });
     await order.save();
     await refundRedeemedPoints(order);
+    await releasePromotionRedemption(order);
     await publishOrderUpdateToParticipants(order);
     throw error;
   }
@@ -632,6 +1101,7 @@ async function failPaymentCallback(req, res, next, finalStatus) {
       order.statusHistory.push({ status: 'rejected', note: finalStatus === 'cancelled' ? 'Online payment was cancelled.' : 'Online payment failed.' });
       await order.save();
       await refundRedeemedPoints(order);
+      await releasePromotionRedemption(order);
       await publishOrderUpdateToParticipants(order);
       notifyCustomerByEmail(order, 'Your HostelMania payment was not completed', 'The online payment did not complete and the order was cancelled.');
     }
@@ -670,6 +1140,7 @@ app.patch('/api/orders/:id/cancel', requireUser, requireCustomer, asyncRoute(asy
   if (order.payment.status === 'pending') order.payment.status = 'cancelled';
   await order.save();
   await refundRedeemedPoints(order);
+  await releasePromotionRedemption(order);
   await publishOrderUpdateToParticipants(order);
   notifyCustomerByEmail(order, 'Your HostelMania order was cancelled', 'Your order was cancelled and any reserved reward points were restored.');
   return res.json(order);
@@ -678,12 +1149,32 @@ app.patch('/api/orders/:id/cancel', requireUser, requireCustomer, asyncRoute(asy
 app.use('/api/admin', requireUser, requireAdmin);
 
 app.get('/api/admin/dashboard', asyncRoute(async (req, res) => {
-  const [restaurants, dishes, users, owners, orders, completed] = await Promise.all([
+  const [restaurants, dishes, users, owners, orders, completed, pendingVerification, openReports] = await Promise.all([
     Restaurant.countDocuments(), Dish.countDocuments(), User.countDocuments({ role: { $in: studentRoles } }),
     User.countDocuments({ role: 'restaurant_owner' }),
-    Order.countDocuments(), Order.aggregate([{ $match: { status: 'closed' } }, { $group: { _id: null, revenue: { $sum: '$total' } } }])
+    Order.countDocuments(), Order.aggregate([{ $match: { status: 'closed' } }, { $group: { _id: null, revenue: { $sum: '$total' } } }]),
+    Restaurant.countDocuments({ owner: { $ne: null }, verificationStatus: 'pending' }),
+    ReviewReport.countDocuments({ status: 'open' })
   ]);
-  res.json({ restaurants, dishes, customers: users, owners, orders, revenue: completed[0]?.revenue || 0 });
+  res.json({ restaurants, dishes, customers: users, owners, orders, revenue: completed[0]?.revenue || 0, pendingVerification, openReports });
+}));
+
+app.get('/api/admin/settings/referrals', asyncRoute(async (req, res) => {
+  const setting = await PlatformSetting.findOne({ key: 'referralRewardPoints' }).select('value').lean();
+  res.json({ rewardPoints: Number(setting?.value || 0) });
+}));
+
+app.put('/api/admin/settings/referrals', asyncRoute(async (req, res) => {
+  const rewardPoints = Number(req.body.rewardPoints);
+  if (!Number.isInteger(rewardPoints) || rewardPoints < 0 || rewardPoints > 10000) {
+    return res.status(400).json({ message: 'Referral reward must be a whole number from 0 to 10,000 points.' });
+  }
+  const setting = await PlatformSetting.findOneAndUpdate(
+    { key: 'referralRewardPoints' },
+    { $set: { value: rewardPoints } },
+    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+  );
+  res.json({ rewardPoints: setting.value });
 }));
 
 app.get('/api/admin/users', asyncRoute(async (req, res) => {
@@ -740,6 +1231,38 @@ app.delete('/api/admin/categories/:id', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/admin/restaurants', asyncRoute(async (req, res) => res.json(await Restaurant.find().populate('category', 'name').populate('owner', 'firstName lastName email').sort({ name: 1 }).lean())));
+app.patch('/api/admin/restaurants/:id/verification', asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const status = req.body.status;
+  if (!['approved', 'rejected', 'pending'].includes(status)) return res.status(400).json({ message: 'Choose a valid verification status.' });
+  const restaurant = await Restaurant.findOneAndUpdate(
+    { _id: req.params.id, owner: { $ne: null } },
+    { $set: { verificationStatus: status, verificationNote: cleanString(req.body.note), ...(status === 'rejected' ? { isPublished: false } : {}) } },
+    { new: true, runValidators: true }
+  ).populate('owner', 'firstName lastName email');
+  if (!restaurant) return res.status(404).json({ message: 'Owner-managed restaurant not found.' });
+  res.json(restaurant);
+}));
+
+app.get('/api/admin/review-reports', asyncRoute(async (req, res) => {
+  res.json(await ReviewReport.find().sort({ createdAt: -1 })
+    .populate('review', 'rating comment restaurant')
+    .populate('reporter', 'firstName lastName email')
+    .lean());
+}));
+
+app.patch('/api/admin/review-reports/:id', asyncRoute(async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid report id.' });
+  const status = req.body.status;
+  if (!['resolved', 'dismissed'].includes(status)) return res.status(400).json({ message: 'Choose resolved or dismissed.' });
+  const report = await ReviewReport.findByIdAndUpdate(
+    req.params.id,
+    { $set: { status, adminNote: cleanString(req.body.adminNote) } },
+    { new: true, runValidators: true }
+  );
+  if (!report) return res.status(404).json({ message: 'Review report not found.' });
+  res.json(report);
+}));
 app.post('/api/admin/restaurants', asyncRoute(async (req, res) => {
   const body = req.body;
   if (!cleanString(body.name) || !validId(body.category) || !cleanString(body.address)) return res.status(400).json({ message: 'Restaurant name, category, and address are required.' });
@@ -748,7 +1271,9 @@ app.post('/api/admin/restaurants', asyncRoute(async (req, res) => {
     phone: cleanString(body.phone), website: cleanString(body.website),
     openingHours: cleanString(body.openingHours), closingHours: cleanString(body.closingHours),
     openingDays: cleanString(body.openingDays), address: cleanString(body.address),
-    serviceAreas: parseServiceAreas(body.serviceAreas), image: cleanString(body.image),
+    serviceAreas: parseServiceAreas(body.serviceAreas), pickupPoints: parseServiceAreas(body.pickupPoints),
+    minimumOrder: Number(body.minimumOrder || 0), deliveryFee: Number(body.deliveryFee || 0),
+    preparationMinutes: Number(body.preparationMinutes || 30), image: cleanString(body.image),
     isActive: body.isActive !== false, isPublished: body.isPublished !== false
   }));
 }));
@@ -760,7 +1285,10 @@ app.patch('/api/admin/restaurants/:id', asyncRoute(async (req, res) => {
     phone: cleanString(body.phone), website: cleanString(body.website),
     openingHours: cleanString(body.openingHours), closingHours: cleanString(body.closingHours),
     openingDays: cleanString(body.openingDays), address: cleanString(body.address),
-    serviceAreas: parseServiceAreas(body.serviceAreas), image: cleanString(body.image),
+    serviceAreas: parseServiceAreas(body.serviceAreas), pickupPoints: parseServiceAreas(body.pickupPoints),
+    minimumOrder: Number(body.minimumOrder || 0), deliveryFee: Number(body.deliveryFee || 0),
+    preparationMinutes: Number(body.preparationMinutes || 30), image: cleanString(body.image),
+    ...(typeof body.isAcceptingOrders === 'boolean' ? { isAcceptingOrders: body.isAcceptingOrders } : {}),
     ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
     ...(typeof body.isPublished === 'boolean' ? { isPublished: body.isPublished } : {})
   }, { new: true, runValidators: true }).populate('category', 'name');
@@ -782,6 +1310,9 @@ app.post('/api/admin/dishes', asyncRoute(async (req, res) => {
   if (!cleanString(body.name) || !validId(body.restaurant) || !Number.isFinite(price) || price < 0) return res.status(400).json({ message: 'Dish name, restaurant, and a valid price are required.' });
   res.status(201).json(await Dish.create({
     restaurant: body.restaurant, name: cleanString(body.name), description: cleanString(body.description),
+    ingredients: parseServiceAreas(body.ingredients), allergens: parseServiceAreas(body.allergens),
+    dietaryTags: parseServiceAreas(body.dietaryTags), spiceLevel: body.spiceLevel || 'none',
+    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
     price, image: cleanString(body.image)
   }));
 }));
@@ -790,6 +1321,9 @@ app.patch('/api/admin/dishes/:id', asyncRoute(async (req, res) => {
   const body = req.body;
   const dish = await Dish.findByIdAndUpdate(req.params.id, {
     restaurant: body.restaurant, name: cleanString(body.name), description: cleanString(body.description),
+    ingredients: parseServiceAreas(body.ingredients), allergens: parseServiceAreas(body.allergens),
+    dietaryTags: parseServiceAreas(body.dietaryTags), spiceLevel: body.spiceLevel || 'none',
+    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
     price: Number(body.price), image: cleanString(body.image), isAvailable: body.isAvailable !== false
   }, { new: true, runValidators: true }).populate('restaurant', 'name');
   if (!dish) return res.status(404).json({ message: 'Dish not found.' });
@@ -823,8 +1357,14 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (status === 'rejected' && order.payment.status === 'pending') order.payment.status = 'cancelled';
   if (previousStatus !== status) order.statusHistory.push({ status, note: cleanString(req.body.note) });
   await order.save();
-  if (status === 'closed') await awardLoyaltyPoints(order);
-  if (status === 'rejected') await refundRedeemedPoints(order);
+  if (status === 'closed') {
+    await awardLoyaltyPoints(order);
+    await awardReferralReward(order);
+  }
+  if (status === 'rejected') {
+    await refundRedeemedPoints(order);
+    await releasePromotionRedemption(order);
+  }
   await publishOrderUpdateToParticipants(order);
   if (previousStatus !== status) {
     const message = {

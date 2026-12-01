@@ -1,17 +1,33 @@
+import { isLegacyRestaurantPath, legacyCatalogResponse } from './legacyCatalog.js';
+
 const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 export async function api(path, options = {}) {
-  const response = await fetch(`${API_URL}/api${path}`, {
-    ...options,
-    credentials: 'include',
-    headers: {
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...options.headers
-    }
-  });
+  const canUseCatalogPreview = !options.method || options.method.toUpperCase() === 'GET';
+  let response;
+  try {
+    response = await fetch(`${API_URL}/api${path}`, {
+      ...options,
+      credentials: 'include',
+      headers: {
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers
+      }
+    });
+  } catch (error) {
+    const preview = canUseCatalogPreview ? legacyCatalogResponse(path) : undefined;
+    if (preview !== undefined) return preview;
+    throw error;
+  }
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || `Request failed (${response.status}).`);
+  if (!response.ok) {
+    if (canUseCatalogPreview && (response.status === 503 || isLegacyRestaurantPath(path))) {
+      const preview = legacyCatalogResponse(path);
+      if (preview !== undefined) return preview;
+    }
+    throw new Error(data.message || `Request failed (${response.status}).`);
+  }
   return data;
 }
 
