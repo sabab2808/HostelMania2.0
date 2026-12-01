@@ -3,9 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
-import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
-import { Category, Dish, GroupOrder, MealBundle, Order, PlatformSetting, Promotion, Restaurant, Review, ReviewReport, User } from './models.js';
 import { profileFromRow, publicUser, requireAdmin, requireCustomer, requireRestaurantOwner, requireUser, revokeSession, setSessionCookies } from './auth.js';
 import { publishOrderUpdate, streamOrderEvents } from './orderEvents.js';
 import { sendOrderEmail } from './notifications.js';
@@ -15,12 +13,8 @@ import { createSupabaseAuthClient, getSupabaseAdmin } from '../supabase.js';
 
 const app = express();
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
-const validId = value => typeof value === 'string' && (
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-  || mongoose.isValidObjectId(value)
-);
+const validUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const cleanString = value => typeof value === 'string' ? value.trim() : '';
-const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const studentRoles = ['student', 'customer'];
 const orderTransitions = {
   pending: ['in process', 'rejected'],
@@ -38,6 +32,220 @@ function parseServiceAreas(value) {
     if (area && !unique.has(area.toLocaleLowerCase())) unique.set(area.toLocaleLowerCase(), area);
   }
   return [...unique.values()].slice(0, 20);
+}
+
+function mapCategory(row) {
+  return { ...row, _id: row.id };
+}
+
+function mapRestaurant(row, category = row.category_id) {
+  const owner = row.owner
+    ? {
+      _id: row.owner.id,
+      id: row.owner.id,
+      firstName: row.owner.first_name,
+      lastName: row.owner.last_name,
+      email: row.owner.email
+    }
+    : row.owner_id;
+  return {
+    _id: row.id,
+    id: row.id,
+    owner,
+    category,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    website: row.website,
+    openingHours: row.opening_hours,
+    closingHours: row.closing_hours,
+    openingDays: row.opening_days,
+    address: row.address,
+    serviceAreas: row.service_areas || [],
+    pickupPoints: row.pickup_points || [],
+    minimumOrder: Number(row.minimum_order),
+    deliveryFee: Number(row.delivery_fee),
+    preparationMinutes: row.preparation_minutes,
+    isAcceptingOrders: row.is_accepting_orders,
+    verificationStatus: row.verification_status,
+    verificationNote: row.verification_note,
+    image: row.image,
+    isActive: row.is_active,
+    isPublished: row.is_published,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapDish(row, restaurant = row.restaurant_id) {
+  return {
+    _id: row.id,
+    id: row.id,
+    restaurant,
+    name: row.name,
+    description: row.description,
+    ingredients: row.ingredients || [],
+    allergens: row.allergens || [],
+    dietaryTags: row.dietary_tags || [],
+    spiceLevel: row.spice_level,
+    modifierGroups: row.modifier_groups || [],
+    price: Number(row.price),
+    image: row.image,
+    isAvailable: row.is_available,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapReview(row, user = row.user_id) {
+  return {
+    _id: row.id,
+    id: row.id,
+    user,
+    restaurant: row.restaurant_id,
+    order: row.order_id,
+    rating: row.rating,
+    comment: row.comment,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapPromotion(row) {
+  return {
+    _id: row.id,
+    id: row.id,
+    restaurant: row.restaurant_id,
+    owner: row.owner_id,
+    code: row.code,
+    discountType: row.discount_type,
+    discountValue: Number(row.discount_value),
+    minimumOrder: Number(row.minimum_order),
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    maxRedemptions: row.max_redemptions,
+    redemptionCount: row.redemption_count,
+    isActive: row.is_active,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapMealBundle(row, restaurant = row.restaurant_id) {
+  return {
+    _id: row.id,
+    id: row.id,
+    restaurant,
+    name: row.name,
+    description: row.description,
+    mealsIncluded: row.meals_included,
+    price: Number(row.price),
+    validityDays: row.validity_days,
+    isAvailable: row.is_available,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapOrder(row, relations = {}) {
+  return {
+    _id: row.id,
+    id: row.id,
+    user: relations.user || row.user_id,
+    restaurant: relations.restaurant || row.restaurant_id,
+    groupOrder: row.group_order_id,
+    items: row.items || [],
+    subtotal: Number(row.subtotal),
+    total: Number(row.total),
+    deliveryFee: Number(row.delivery_fee),
+    discountAmount: Number(row.discount_amount),
+    promotionDiscountAmount: Number(row.promotion_discount_amount),
+    promotionCode: row.promotion_code,
+    promotionRedemptionReleased: row.promotion_redemption_released,
+    loyaltyPointsRedeemed: row.loyalty_points_redeemed,
+    loyaltyPointsEarned: row.loyalty_points_earned,
+    loyaltyPointsAwarded: row.loyalty_points_awarded,
+    loyaltyPointsRefunded: row.loyalty_points_refunded,
+    courier: relations.courier || row.courier_id,
+    courierLocation: row.courier_location,
+    deliveryArea: row.delivery_area,
+    deliveryAddress: row.delivery_address,
+    deliveryCity: row.delivery_city,
+    fulfillmentMethod: row.fulfillment_method,
+    pickupPoint: row.pickup_point,
+    scheduledFor: row.scheduled_for,
+    estimatedReadyAt: row.estimated_ready_at,
+    estimatedDeliveryAt: row.estimated_delivery_at,
+    status: row.status,
+    payment: {
+      method: row.payment_method,
+      status: row.payment_status,
+      gatewayTranId: row.gateway_tran_id,
+      gatewayValId: row.gateway_val_id,
+      paidAt: row.paid_at
+    },
+    statusHistory: row.status_history || [],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapGroupOrder(row, restaurant = row.restaurant_id) {
+  return {
+    _id: row.id,
+    id: row.id,
+    owner: row.owner_id,
+    restaurant,
+    inviteCode: row.invite_code,
+    deliveryArea: row.delivery_area,
+    status: row.status,
+    participants: row.participants || [],
+    order: row.order_id,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapProfile(row) {
+  const user = profileFromRow(row);
+  return { ...user, _id: row.id };
+}
+
+async function getCartForUser(userId) {
+  const client = getSupabaseAdmin();
+  const { data: cart, error } = await client
+    .from('shopping_carts')
+    .select('restaurant_id,service_area,items')
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!cart) return [];
+
+  const savedItems = Array.isArray(cart.items) ? cart.items : [];
+  if (savedItems.some(item => !item || !validUuid(item.dish_id) ||
+      !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50)) {
+    throw new Error('The saved cart contains invalid items and cannot be loaded.');
+  }
+  const dishIds = savedItems.map(item => item.dish_id).filter(validUuid);
+  const { data: dishes, error: dishError } = dishIds.length
+    ? await client.from('dishes').select('id,name,price,image').in('id', dishIds)
+    : { data: [], error: null };
+  if (dishError) throw dishError;
+
+  const dishesById = new Map(dishes.map(dish => [dish.id, dish]));
+  return savedItems.filter(item => validUuid(item.dish_id)).map(item => {
+    const dish = dishesById.get(item.dish_id);
+    return {
+      _id: item.dish_id,
+      name: dish?.name || item.name,
+      price: Number(dish?.price ?? item.price),
+      image: dish?.image ?? item.image ?? '',
+      quantity: item.quantity,
+      restaurantId: cart.restaurant_id,
+      serviceArea: cart.service_area
+    };
+  });
 }
 
 app.disable('x-powered-by');
@@ -60,6 +268,7 @@ app.use(cookieParser());
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false });
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/password-reset', authLimiter);
 
 app.get('/api/health', asyncRoute(async (req, res) => {
   const connected = await checkDatabaseConnection();
@@ -84,11 +293,11 @@ app.get('/api/payments/availability', (req, res, next) => {
 app.use('/api', (req, res, next) => {
   const path = req.path;
   if (path === '/health' || path === '/payments/availability' || path === '/auth/logout') return next();
-  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
+  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|cart(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
   if (!usesDatabase) return next();
   if (/^\/payments\/sslcommerz\/(?:success|fail|cancel|ipn)$/.test(path) && !cleanString(req.body?.tran_id)) return next();
 
-  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty$)/.test(path);
+  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|cart(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty$)/.test(path);
   if (requiresAuthentication && !req.cookies?.hostelmania_access && !req.cookies?.hostelmania_refresh) return next();
   if (!isDatabaseReady()) {
     return res.status(503).json({ message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.' });
@@ -100,19 +309,27 @@ app.post('/api/promotions/validate', asyncRoute(async (req, res) => {
   const restaurantId = req.body.restaurantId;
   const code = cleanString(req.body.code).toUpperCase();
   const subtotal = Number(req.body.subtotal);
-  if (!validId(restaurantId) || !/^[A-Z0-9_-]{3,24}$/.test(code) || !Number.isFinite(subtotal) || subtotal < 0) {
+  if (!validUuid(restaurantId) || !/^[A-Z0-9_-]{3,24}$/.test(code) || !Number.isFinite(subtotal) || subtotal < 0) {
     return res.status(400).json({ message: 'Enter a valid promotion code and order subtotal.' });
   }
   const now = new Date();
-  const promotion = await Promotion.findOne({
-    restaurant: restaurantId, code, isActive: true, startsAt: { $lte: now }, endsAt: { $gt: now },
-    $or: [{ maxRedemptions: null }, { $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] } }]
-  }).select('discountType discountValue minimumOrder');
-  if (!promotion) return res.status(404).json({ message: 'That promotion is unavailable or has reached its limit.' });
-  if (subtotal < promotion.minimumOrder) return res.status(400).json({ message: 'Your subtotal does not meet this promotion’s minimum order.' });
-  const discount = promotion.discountType === 'percentage'
-    ? Number(Math.min(subtotal, subtotal * promotion.discountValue / 100).toFixed(2))
-    : Number(Math.min(subtotal, promotion.discountValue).toFixed(2));
+  const { data: promotion, error } = await getSupabaseAdmin()
+    .from('promotions')
+    .select('discount_type,discount_value,minimum_order,max_redemptions,redemption_count')
+    .eq('restaurant_id', restaurantId)
+    .eq('code', code)
+    .eq('is_active', true)
+    .lte('starts_at', now.toISOString())
+    .gt('ends_at', now.toISOString())
+    .maybeSingle();
+  if (error) throw error;
+  if (!promotion || (promotion.max_redemptions !== null && promotion.redemption_count >= promotion.max_redemptions)) {
+    return res.status(404).json({ message: 'That promotion is unavailable or has reached its limit.' });
+  }
+  if (subtotal < Number(promotion.minimum_order)) return res.status(400).json({ message: 'Your subtotal does not meet this promotion’s minimum order.' });
+  const discount = promotion.discount_type === 'percentage'
+    ? Number(Math.min(subtotal, subtotal * Number(promotion.discount_value) / 100).toFixed(2))
+    : Number(Math.min(subtotal, Number(promotion.discount_value)).toFixed(2));
   res.json({ code, discount, message: `Promotion applied: ৳${discount.toFixed(2)} off.` });
 }));
 
@@ -120,7 +337,7 @@ function calculateOrderItems(items) {
   if (!Array.isArray(items) || items.length === 0) throw new PaymentGatewayError('Your cart and delivery address are required.', 400);
   const quantities = new Map();
   for (const item of items) {
-    if (!item || !validId(item.dishId) || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50) {
+    if (!item || !validUuid(item.dishId) || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50) {
       throw new PaymentGatewayError('Your cart contains an invalid item or quantity.', 400);
     }
     quantities.set(item.dishId, (quantities.get(item.dishId) || 0) + item.quantity);
@@ -150,7 +367,13 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
     throw new PaymentGatewayError('Enter your city or district for online payment.', 400);
   }
   const quantities = calculateOrderItems(body.items);
-  const dishes = await Dish.find({ _id: { $in: [...quantities.keys()] }, isAvailable: true });
+  const { data: dishRows, error: dishError } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('*')
+    .in('id', [...quantities.keys()])
+    .eq('is_available', true);
+  if (dishError) throw dishError;
+  const dishes = dishRows.map(mapDish);
   if (dishes.length !== quantities.size) {
     throw new PaymentGatewayError('One or more dishes are no longer available. Refresh your cart and try again.', 400);
   }
@@ -158,8 +381,15 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
   if (dishes.some(dish => dish.restaurant.toString() !== restaurantId)) {
     throw new PaymentGatewayError('Please place separate orders for dishes from different restaurants.', 400);
   }
-  const restaurant = await Restaurant.findOne({ _id: restaurantId, isActive: true, isPublished: { $ne: false } })
-    .select('owner serviceAreas pickupPoints isAcceptingOrders verificationStatus preparationMinutes minimumOrder deliveryFee');
+  const { data: restaurantRow, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*')
+    .eq('id', restaurantId)
+    .eq('is_active', true)
+    .eq('is_published', true)
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
+  const restaurant = restaurantRow ? mapRestaurant(restaurantRow) : null;
   if (!restaurant) throw new PaymentGatewayError('This restaurant is not currently accepting orders.', 409);
   if (!restaurant.isAcceptingOrders || (restaurant.owner && restaurant.verificationStatus !== 'approved')) {
     throw new PaymentGatewayError('This restaurant is not currently accepting orders.', 409);
@@ -185,14 +415,19 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
   let promotion = null;
   let promotionDiscountAmount = 0;
   if (promotionCode) {
-    promotion = await Promotion.findOne({
-      restaurant: restaurantId,
-      code: promotionCode,
-      isActive: true,
-      startsAt: { $lte: new Date() },
-      endsAt: { $gt: new Date() },
-      $or: [{ maxRedemptions: null }, { $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] } }]
-    });
+    const now = new Date().toISOString();
+    const { data: promotionRow, error } = await getSupabaseAdmin()
+      .from('promotions')
+      .select('*')
+      .eq('restaurant_id', restaurantId)
+      .eq('code', promotionCode)
+      .eq('is_active', true)
+      .lte('starts_at', now)
+      .gt('ends_at', now)
+      .maybeSingle();
+    if (error) throw error;
+    promotion = promotionRow ? mapPromotion(promotionRow) : null;
+    if (promotion?.maxRedemptions !== null && promotion?.redemptionCount >= promotion?.maxRedemptions) promotion = null;
     if (!promotion) throw new PaymentGatewayError('That promotion is unavailable or has reached its redemption limit.', 400);
     if (subtotal < promotion.minimumOrder) throw new PaymentGatewayError('Your subtotal does not meet this promotion’s minimum order.', 400);
     promotionDiscountAmount = promotion.discountType === 'percentage'
@@ -219,67 +454,72 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
   }
   let debitedPoints = false;
   if (requestedPoints > 0) {
-    const updatedUser = await User.findOneAndUpdate(
-      { _id: user.id, loyaltyPoints: { $gte: requestedPoints } },
-      { $inc: { loyaltyPoints: -requestedPoints } },
-      { new: true }
-    );
-    if (!updatedUser) throw new PaymentGatewayError('Your loyalty points changed. Refresh and try again.', 409);
-    user.loyaltyPoints = updatedUser.loyaltyPoints;
+    const { data: pointsReserved, error } = await getSupabaseAdmin().rpc('adjust_user_loyalty_points', {
+      p_user_id: user.id,
+      p_delta: -requestedPoints
+    });
+    if (error) throw error;
+    if (!pointsReserved) throw new PaymentGatewayError('Your loyalty points changed. Refresh and try again.', 409);
+    user.loyaltyPoints -= requestedPoints;
     debitedPoints = true;
   }
   let order;
   let promotionClaimed = false;
   try {
     if (promotion) {
-      const claimedPromotion = await Promotion.findOneAndUpdate(
-        {
-          _id: promotion._id,
-          isActive: true,
-          startsAt: { $lte: new Date() },
-          endsAt: { $gt: new Date() },
-          $or: [{ maxRedemptions: null }, { $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] } }]
-        },
-        { $inc: { redemptionCount: 1 } },
-        { new: true }
-      );
-      if (!claimedPromotion) throw new PaymentGatewayError('That promotion has just reached its redemption limit.', 409);
+      const { data: claim, error } = await getSupabaseAdmin().rpc('claim_promotion', {
+        p_promotion_id: promotion.id
+      });
+      if (error) throw error;
+      if (!claim?.length) throw new PaymentGatewayError('That promotion has just reached its redemption limit.', 409);
       promotionClaimed = true;
     }
-    order = await Order.create({
-      user: user.id,
-      restaurant: restaurantId,
-      groupOrder: groupOrderId,
+    const orderRow = {
+      user_id: user.id,
+      restaurant_id: restaurantId,
+      group_order_id: groupOrderId,
       items: orderItems,
       subtotal,
       total,
-      deliveryFee,
-      discountAmount,
-      promotionDiscountAmount,
-      promotionCode,
-      loyaltyPointsRedeemed: requestedPoints,
-      deliveryArea,
-      deliveryAddress: fulfillmentMethod === 'pickup' ? `Pickup · ${pickupPoint}` : deliveryAddress,
-      deliveryCity,
-      fulfillmentMethod,
-      pickupPoint: fulfillmentMethod === 'pickup' ? pickupPoint : '',
-      scheduledFor,
-      estimatedReadyAt: scheduledFor || new Date(Date.now() + restaurant.preparationMinutes * 60 * 1000),
-      payment: {
-        method,
-        status: method === 'cod' ? 'not_required' : 'pending',
-        ...(method === 'sslcommerz' ? { gatewayTranId: `HM${randomBytes(12).toString('hex')}` } : {})
-      },
-      statusHistory: [{ status: 'pending', note: 'Order received.' }]
-    });
+      delivery_fee: deliveryFee,
+      discount_amount: discountAmount,
+      promotion_discount_amount: promotionDiscountAmount,
+      promotion_code: promotionCode,
+      loyalty_points_redeemed: requestedPoints,
+      delivery_area: deliveryArea,
+      delivery_address: fulfillmentMethod === 'pickup' ? `Pickup · ${pickupPoint}` : deliveryAddress,
+      delivery_city: deliveryCity,
+      fulfillment_method: fulfillmentMethod,
+      pickup_point: fulfillmentMethod === 'pickup' ? pickupPoint : '',
+      scheduled_for: scheduledFor?.toISOString() || null,
+      estimated_ready_at: (scheduledFor || new Date(Date.now() + restaurant.preparationMinutes * 60 * 1000)).toISOString(),
+      payment_method: method,
+      payment_status: method === 'cod' ? 'not_required' : 'pending',
+      gateway_tran_id: method === 'sslcommerz' ? `HM${randomBytes(12).toString('hex')}` : null,
+      status_history: [{ status: 'pending', note: 'Order received.', changedAt: new Date().toISOString() }]
+    };
+    const { data: createdOrder, error: orderError } = await getSupabaseAdmin()
+      .from('orders')
+      .insert(orderRow)
+      .select('*')
+      .single();
+    if (orderError) throw orderError;
+    order = mapOrder(createdOrder);
   } catch (error) {
     if (promotionClaimed) {
-      const released = await Promotion.updateOne({ _id: promotion._id, redemptionCount: { $gt: 0 } }, { $inc: { redemptionCount: -1 } });
-      if (released.matchedCount !== 1) throw new Error('Failed to restore the promotion redemption after order creation failed.');
+      const { data: released, error: releaseError } = await getSupabaseAdmin().rpc('release_promotion_redemption', {
+        p_promotion_id: promotion.id
+      });
+      if (releaseError) throw releaseError;
+      if (!released) throw new Error('Failed to restore the promotion redemption after order creation failed.');
     }
     if (debitedPoints) {
-      const refund = await User.updateOne({ _id: user.id }, { $inc: { loyaltyPoints: requestedPoints } });
-      if (refund.matchedCount !== 1) throw new Error('Failed to restore loyalty points after order creation failed.');
+      const { data: refunded, error: refundError } = await getSupabaseAdmin().rpc('adjust_user_loyalty_points', {
+        p_user_id: user.id,
+        p_delta: requestedPoints
+      });
+      if (refundError) throw refundError;
+      if (!refunded) throw new Error('Failed to restore loyalty points after order creation failed.');
       user.loyaltyPoints += requestedPoints;
     }
     throw error;
@@ -289,40 +529,80 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
 }
 
 async function publishOrderUpdateToParticipants(order, additionalUserIds = [], options = {}) {
-  const restaurant = await Restaurant.findById(order.restaurant).select('owner').lean();
-  const groupParticipants = order.groupOrder
-    ? await GroupOrder.distinct('participants.user', { _id: order.groupOrder })
-    : [];
-  publishOrderUpdate(order.user, order, [order.courier, restaurant?.owner, ...groupParticipants, ...additionalUserIds], options);
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('owner_id')
+    .eq('id', order.restaurant)
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
+  let groupParticipants = [];
+  if (order.groupOrder) {
+    const { data: group, error } = await getSupabaseAdmin()
+      .from('group_orders')
+      .select('participants')
+      .eq('id', order.groupOrder)
+      .maybeSingle();
+    if (error) throw error;
+    groupParticipants = (group?.participants || []).map(participant => participant.user);
+  }
+  publishOrderUpdate(order.user, order, [order.courier, restaurant?.owner_id, ...groupParticipants, ...additionalUserIds], options);
 }
 
 async function refundRedeemedPoints(order) {
   if (!order.loyaltyPointsRedeemed || order.loyaltyPointsRefunded) return;
-  const claim = await Order.updateOne(
-    { _id: order._id, loyaltyPointsRefunded: false },
-    { $set: { loyaltyPointsRefunded: true } }
-  );
-  if (!claim.modifiedCount) return;
-  const refund = await User.updateOne({ _id: order.user }, { $inc: { loyaltyPoints: order.loyaltyPointsRedeemed } });
-  if (refund.matchedCount !== 1) {
-    await Order.updateOne({ _id: order._id }, { $set: { loyaltyPointsRefunded: false } });
+  const { data: claim, error: claimError } = await getSupabaseAdmin()
+    .from('orders')
+    .update({ loyalty_points_refunded: true })
+    .eq('id', order.id)
+    .eq('loyalty_points_refunded', false)
+    .select('id')
+    .maybeSingle();
+  if (claimError) throw claimError;
+  if (!claim) return;
+  const { data: refunded, error } = await getSupabaseAdmin().rpc('adjust_user_loyalty_points', {
+    p_user_id: order.user,
+    p_delta: order.loyaltyPointsRedeemed
+  });
+  if (error || !refunded) {
+    const { error: rollbackError } = await getSupabaseAdmin()
+      .from('orders')
+      .update({ loyalty_points_refunded: false })
+      .eq('id', order.id);
+    if (rollbackError) throw rollbackError;
+    if (error) throw error;
     throw new Error('Could not restore loyalty points for the cancelled order.');
   }
+  order.loyaltyPointsRefunded = true;
 }
 
 async function releasePromotionRedemption(order) {
   if (!order.promotionCode || order.promotionRedemptionReleased) return;
-  const claim = await Order.updateOne(
-    { _id: order._id, promotionRedemptionReleased: false },
-    { $set: { promotionRedemptionReleased: true } }
-  );
-  if (!claim.modifiedCount) return;
-  const release = await Promotion.updateOne(
-    { restaurant: order.restaurant, code: order.promotionCode, redemptionCount: { $gt: 0 } },
-    { $inc: { redemptionCount: -1 } }
-  );
-  if (release.matchedCount !== 1) {
-    await Order.updateOne({ _id: order._id }, { $set: { promotionRedemptionReleased: false } });
+  const { data: claim, error: claimError } = await getSupabaseAdmin()
+    .from('orders')
+    .update({ promotion_redemption_released: true })
+    .eq('id', order.id)
+    .eq('promotion_redemption_released', false)
+    .select('id')
+    .maybeSingle();
+  if (claimError) throw claimError;
+  if (!claim) return;
+  const { data: promotion, error: promotionError } = await getSupabaseAdmin()
+    .from('promotions')
+    .select('id')
+    .eq('restaurant_id', order.restaurant)
+    .eq('code', order.promotionCode)
+    .maybeSingle();
+  if (promotionError) throw promotionError;
+  const { data: released, error } = promotion
+    ? await getSupabaseAdmin().rpc('release_promotion_redemption', { p_promotion_id: promotion.id })
+    : { data: false, error: null };
+  if (error || !released) {
+    const { error: rollbackError } = await getSupabaseAdmin()
+      .from('orders')
+      .update({ promotion_redemption_released: false })
+      .eq('id', order.id);
+    if (rollbackError) throw rollbackError;
+    if (error) throw error;
     throw new Error('Could not restore the promotion redemption for the cancelled order.');
   }
   order.promotionRedemptionReleased = true;
@@ -331,14 +611,27 @@ async function releasePromotionRedemption(order) {
 async function awardLoyaltyPoints(order) {
   if (order.loyaltyPointsAwarded) return;
   const earned = Math.floor(order.total / 100);
-  const award = await Order.updateOne(
-    { _id: order._id, status: 'closed', loyaltyPointsAwarded: false },
-    { $set: { loyaltyPointsAwarded: true, loyaltyPointsEarned: earned } }
-  );
-  if (award.modifiedCount && earned > 0) {
-    const credited = await User.updateOne({ _id: order.user }, { $inc: { loyaltyPoints: earned } });
-    if (credited.matchedCount !== 1) {
-      await Order.updateOne({ _id: order._id }, { $set: { loyaltyPointsAwarded: false, loyaltyPointsEarned: 0 } });
+  const { data: award, error: awardError } = await getSupabaseAdmin()
+    .from('orders')
+    .update({ loyalty_points_awarded: true, loyalty_points_earned: earned })
+    .eq('id', order.id)
+    .eq('status', 'closed')
+    .eq('loyalty_points_awarded', false)
+    .select('id')
+    .maybeSingle();
+  if (awardError) throw awardError;
+  if (award && earned > 0) {
+    const { data: credited, error } = await getSupabaseAdmin().rpc('adjust_user_loyalty_points', {
+      p_user_id: order.user,
+      p_delta: earned
+    });
+    if (error || !credited) {
+      const { error: rollbackError } = await getSupabaseAdmin()
+        .from('orders')
+        .update({ loyalty_points_awarded: false, loyalty_points_earned: 0 })
+        .eq('id', order.id);
+      if (rollbackError) throw rollbackError;
+      if (error) throw error;
       throw new Error('Could not credit loyalty points for the delivered order.');
     }
   }
@@ -347,30 +640,48 @@ async function awardLoyaltyPoints(order) {
 }
 
 async function awardReferralReward(order) {
-  const setting = await PlatformSetting.findOne({ key: 'referralRewardPoints' }).select('value').lean();
+  const { data: setting, error: settingError } = await getSupabaseAdmin()
+    .from('platform_settings')
+    .select('value')
+    .eq('key', 'referralRewardPoints')
+    .maybeSingle();
+  if (settingError) throw settingError;
   const rewardPoints = Number(setting?.value || 0);
   if (!Number.isInteger(rewardPoints) || rewardPoints <= 0) return;
-  const referredStudent = await User.findOneAndUpdate(
-    { _id: order.user, referredBy: { $ne: null }, referralRewardAwarded: false },
-    { $set: { referralRewardAwarded: true } },
-    { new: true }
-  ).select('referredBy');
+  const { data: referredStudent, error } = await getSupabaseAdmin()
+    .from('users')
+    .update({ referral_reward_awarded: true })
+    .eq('id', order.user)
+    .eq('referral_reward_awarded', false)
+    .not('referred_by', 'is', null)
+    .select('referred_by')
+    .maybeSingle();
+  if (error) throw error;
   if (!referredStudent) return;
-  const credited = await User.updateOne({ _id: referredStudent.referredBy, isActive: true }, { $inc: { loyaltyPoints: rewardPoints } });
-  if (credited.matchedCount !== 1) {
-    await User.updateOne({ _id: order.user }, { $set: { referralRewardAwarded: false } });
+  const { data: credited, error: creditError } = await getSupabaseAdmin().rpc('adjust_user_loyalty_points', {
+    p_user_id: referredStudent.referred_by,
+    p_delta: rewardPoints
+  });
+  if (creditError || !credited) {
+    const { error: rollbackError } = await getSupabaseAdmin()
+      .from('users')
+      .update({ referral_reward_awarded: false })
+      .eq('id', order.user);
+    if (rollbackError) throw rollbackError;
+    if (creditError) throw creditError;
     throw new Error('Could not credit the configured student referral reward.');
   }
 }
 
 function notifyCustomerByEmail(order, subject, detail) {
-  void User.findById(order.user).select('firstName email').lean()
+  void getSupabaseAdmin().from('users').select('first_name,email').eq('id', order.user).maybeSingle()
     .then(customer => {
-      if (!customer?.email) return;
+      if (customer.error) throw customer.error;
+      if (!customer.data?.email) return;
       return sendOrderEmail({
-        to: customer.email,
+        to: customer.data.email,
         subject,
-        text: `Hi ${customer.firstName},\n\n${detail}\nOrder: ${order.id}\nTotal: ৳${Number(order.total).toFixed(2)}\n\nHostelMania`
+        text: `Hi ${customer.data.first_name},\n\n${detail}\nOrder: ${order.id}\nTotal: ৳${Number(order.total).toFixed(2)}\n\nHostelMania`
       });
     })
     .catch(error => console.error(`Could not send order email for ${order.id}:`, error.message));
@@ -473,6 +784,21 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   return res.status(201).json({ user: publicUser(profileFromRow(profile)) });
 }));
 
+app.post('/api/auth/password-reset', asyncRoute(async (req, res) => {
+  const email = cleanString(req.body.email).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ message: 'Enter the email address for your account.' });
+  }
+  const clientUrl = new URL(process.env.CLIENT_URL || 'http://localhost:5173');
+  clientUrl.pathname = '/reset-password';
+  clientUrl.search = '';
+  clientUrl.hash = '';
+  const redirectTo = clientUrl.toString();
+  const { error } = await createSupabaseAuthClient().auth.resetPasswordForEmail(email, { redirectTo });
+  if (error) throw error;
+  return res.json({ message: 'If an account uses that email, a password reset link is on its way.' });
+}));
+
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
   const identity = cleanString(req.body.identity).toLowerCase();
   const password = req.body.password;
@@ -516,116 +842,287 @@ app.post('/api/auth/logout', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/auth/me', requireUser, (req, res) => res.json({ user: publicUser(req.user) }));
+app.get('/api/auth/config', (req, res) => res.json({
+  url: process.env.SUPABASE_URL,
+  publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY
+}));
+
+app.get('/api/cart', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  res.json({ items: await getCartForUser(req.user.id) });
+}));
+
+app.put('/api/cart', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const items = req.body.items;
+  if (!Array.isArray(items) || items.length > 100) {
+    return res.status(400).json({ message: 'Your cart must contain no more than 100 menu items.' });
+  }
+  const client = getSupabaseAdmin();
+  if (!items.length) {
+    const { error } = await client.from('shopping_carts').delete().eq('user_id', req.user.id);
+    if (error) throw error;
+    return res.json({ items: [] });
+  }
+
+  const restaurantId = items[0]?.restaurantId;
+  const serviceArea = cleanString(items[0]?.serviceArea);
+  const dishIds = [];
+  const quantities = new Map();
+  for (const item of items) {
+    const dishId = item?._id;
+    const quantity = item?.quantity;
+    if (!validUuid(dishId) || !validUuid(item?.restaurantId) ||
+        item.restaurantId !== restaurantId ||
+        cleanString(item.serviceArea).toLocaleLowerCase() !== serviceArea.toLocaleLowerCase() ||
+        !Number.isInteger(quantity) || quantity < 1 || quantity > 50 ||
+        quantities.has(dishId)) {
+      return res.status(400).json({ message: 'Your cart contains an invalid menu item, restaurant, area, or quantity.' });
+    }
+    dishIds.push(dishId);
+    quantities.set(dishId, quantity);
+  }
+  if (serviceArea.length > 80) return res.status(400).json({ message: 'Choose a valid hostel or neighborhood.' });
+
+  const { data: dishes, error: dishError } = await client
+    .from('dishes')
+    .select('id,name,price,image,restaurant_id')
+    .in('id', dishIds);
+  if (dishError) throw dishError;
+  if (dishes.length !== dishIds.length || dishes.some(dish => dish.restaurant_id !== restaurantId)) {
+    return res.status(409).json({ message: 'One or more saved menu items are no longer available for this restaurant.' });
+  }
+
+  const savedItems = dishes.map(dish => ({
+    dish_id: dish.id,
+    name: dish.name,
+    price: Number(dish.price),
+    image: dish.image,
+    quantity: quantities.get(dish.id)
+  }));
+  const { error } = await client.from('shopping_carts').upsert({
+    user_id: req.user.id,
+    restaurant_id: restaurantId,
+    service_area: serviceArea,
+    items: savedItems
+  }, { onConflict: 'user_id' });
+  if (error) throw error;
+  res.json({ items: await getCartForUser(req.user.id) });
+}));
+
+app.delete('/api/cart', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const { error } = await getSupabaseAdmin()
+    .from('shopping_carts')
+    .delete()
+    .eq('user_id', req.user.id);
+  if (error) throw error;
+  res.status(204).end();
+}));
 
 app.get('/api/categories', asyncRoute(async (req, res) => {
-  res.json(await Category.find().sort({ name: 1 }).lean());
+  const { data, error } = await getSupabaseAdmin().from('categories').select('*').order('name', { ascending: true });
+  if (error) throw error;
+  res.json(data.map(mapCategory));
 }));
 
 app.get('/api/dishes/popular', asyncRoute(async (req, res) => {
-  const restaurants = await Restaurant.find({ isActive: true, isPublished: { $ne: false } }).distinct('_id');
-  const dishes = await Dish.find({ restaurant: { $in: restaurants }, isAvailable: true }).sort({ createdAt: -1 }).limit(6).populate('restaurant', 'name address image').lean();
-  res.json(dishes);
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id,name,address,image,category_id,owner_id,service_areas,pickup_points,minimum_order,delivery_fee,preparation_minutes,is_accepting_orders,verification_status,verification_note,is_active,is_published,opening_hours,closing_hours,opening_days,email,phone,website,created_at,updated_at')
+    .eq('is_active', true)
+    .eq('is_published', true);
+  if (restaurantError) throw restaurantError;
+  if (!restaurants.length) return res.json([]);
+  const { data: dishes, error: dishError } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('*')
+    .in('restaurant_id', restaurants.map(restaurant => restaurant.id))
+    .eq('is_available', true)
+    .order('created_at', { ascending: false })
+    .limit(6);
+  if (dishError) throw dishError;
+  const restaurantById = new Map(restaurants.map(restaurant => [restaurant.id, mapRestaurant(restaurant)]));
+  res.json(dishes.map(dish => mapDish(dish, restaurantById.get(dish.restaurant_id))));
 }));
 
 app.get('/api/areas', asyncRoute(async (req, res) => {
-  const areas = await Restaurant.distinct('serviceAreas', { isActive: true, isPublished: { $ne: false } });
+  const { data: restaurants, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('service_areas')
+    .eq('is_active', true)
+    .eq('is_published', true);
+  if (error) throw error;
   const unique = new Map();
-  for (const area of areas.map(cleanString).filter(Boolean)) {
+  for (const area of restaurants.flatMap(restaurant => restaurant.service_areas || []).map(cleanString).filter(Boolean)) {
     if (!unique.has(area.toLocaleLowerCase())) unique.set(area.toLocaleLowerCase(), area);
   }
   res.json([...unique.values()].sort((a, b) => a.localeCompare(b)));
 }));
 
 app.get('/api/restaurants', asyncRoute(async (req, res) => {
-  const filter = { isActive: true, isPublished: { $ne: false } };
-  if (req.query.category && validId(req.query.category)) filter.category = req.query.category;
-  if (req.query.q) filter.name = { $regex: escapeRegex(cleanString(req.query.q)), $options: 'i' };
+  let restaurantQuery = getSupabaseAdmin()
+    .from('restaurants')
+    .select('*')
+    .eq('is_active', true)
+    .eq('is_published', true);
+  if (validUuid(req.query.category)) restaurantQuery = restaurantQuery.eq('category_id', req.query.category);
+  if (req.query.accepting === 'true') restaurantQuery = restaurantQuery.eq('is_accepting_orders', true);
   const area = cleanString(req.query.area);
   if (area.length > 80) return res.status(400).json({ message: 'Choose a valid hostel or neighborhood.' });
-  if (area) filter.serviceAreas = { $regex: `^${escapeRegex(area)}$`, $options: 'i' };
-  if (req.query.pickup === 'true') filter.pickupPoints = { $exists: true, $ne: [] };
-  if (req.query.accepting === 'true') filter.isAcceptingOrders = true;
   const maxPrice = Number(req.query.maxPrice);
   if (req.query.maxPrice !== undefined && (!Number.isFinite(maxPrice) || maxPrice < 0)) {
     return res.status(400).json({ message: 'Enter a valid maximum meal price.' });
   }
-  if (req.query.maxPrice !== undefined) {
-    const restaurantIds = await Dish.distinct('restaurant', { isAvailable: true, price: { $lte: maxPrice } });
-    filter._id = { $in: restaurantIds };
+  const { data: rawRestaurants, error: restaurantError } = await restaurantQuery.order('name', { ascending: true });
+  if (restaurantError) throw restaurantError;
+  let restaurants = rawRestaurants;
+
+  if (req.query.category && !validUuid(req.query.category)) {
+    const categoryQuery = await getSupabaseAdmin().from('categories').select('id,name');
+    if (categoryQuery.error) throw categoryQuery.error;
+    const category = categoryQuery.data.find(item => item.name.toLocaleLowerCase() === cleanString(req.query.category).toLocaleLowerCase());
+    restaurants = category ? restaurants.filter(item => item.category_id === category.id) : [];
   }
-  const restaurants = await Restaurant.find(filter).sort({ name: 1 }).populate('category', 'name').lean();
-  const summaries = await Review.aggregate([
-    { $match: { restaurant: { $in: restaurants.map(restaurant => restaurant._id) } } },
-    { $group: { _id: '$restaurant', average: { $avg: '$rating' }, count: { $sum: 1 } } }
+  if (area) {
+    restaurants = restaurants.filter(item => (item.service_areas || []).some(value => value.toLocaleLowerCase() === area.toLocaleLowerCase()));
+  }
+  if (req.query.pickup === 'true') restaurants = restaurants.filter(item => (item.pickup_points || []).length > 0);
+  const term = cleanString(req.query.q).toLocaleLowerCase();
+  if (term) restaurants = restaurants.filter(item => `${item.name} ${item.address}`.toLocaleLowerCase().includes(term));
+  if (req.query.maxPrice !== undefined) {
+    const { data: dishes, error } = await getSupabaseAdmin()
+      .from('dishes')
+      .select('restaurant_id')
+      .eq('is_available', true)
+      .lte('price', maxPrice);
+    if (error) throw error;
+    const restaurantIds = new Set(dishes.map(dish => dish.restaurant_id));
+    restaurants = restaurants.filter(item => restaurantIds.has(item.id));
+  }
+  if (!restaurants.length) return res.json([]);
+
+  const restaurantIds = restaurants.map(item => item.id);
+  const categoryIds = [...new Set(restaurants.map(item => item.category_id))];
+  const [categoriesResult, reviewsResult] = await Promise.all([
+    getSupabaseAdmin().from('categories').select('*').in('id', categoryIds),
+    getSupabaseAdmin().rpc('get_restaurant_review_summaries', { p_restaurant_ids: restaurantIds })
   ]);
-  const summaryByRestaurant = new Map(summaries.map(summary => [
-    String(summary._id),
-    { average: Number(summary.average.toFixed(1)), count: summary.count }
+  if (categoriesResult.error) throw categoriesResult.error;
+  if (reviewsResult.error) throw reviewsResult.error;
+
+  const categoryById = new Map(categoriesResult.data.map(item => [item.id, mapCategory(item)]));
+  const summaryByRestaurant = new Map(reviewsResult.data.map(summary => [
+    summary.restaurant_id,
+    { average: Number(Number(summary.average_rating).toFixed(1)), count: Number(summary.review_count) }
   ]));
-  res.json(restaurants.map(restaurant => ({
-    ...restaurant,
-    reviewSummary: summaryByRestaurant.get(String(restaurant._id)) || { average: 0, count: 0 }
-  })));
+  res.json(restaurants.map(restaurant => {
+    const summary = summaryByRestaurant.get(restaurant.id) || { average: 0, count: 0 };
+    return {
+      ...mapRestaurant(restaurant, categoryById.get(restaurant.category_id) || null),
+      reviewSummary: summary
+    };
+  }));
 }));
 
 app.get('/api/restaurants/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  const restaurant = await Restaurant.findOne({ _id: req.params.id, isActive: true, isPublished: { $ne: false } }).populate('category', 'name').lean();
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*,category:categories(*)')
+    .eq('id', req.params.id)
+    .eq('is_active', true)
+    .eq('is_published', true)
+    .maybeSingle();
+  if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  res.json(restaurant);
+  res.json(mapRestaurant(restaurant, restaurant.category ? mapCategory(restaurant.category) : null));
 }));
 
 app.get('/api/restaurants/:id/dishes', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  const restaurant = await Restaurant.findOne({ _id: req.params.id, isActive: true, isPublished: { $ne: false } }).select('_id').lean();
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('id', req.params.id)
+    .eq('is_active', true)
+    .eq('is_published', true)
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  const dishes = await Dish.find({ restaurant: req.params.id, isAvailable: true }).sort({ name: 1 }).lean();
-  res.json(dishes);
+  const { data: dishes, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('*')
+    .eq('restaurant_id', req.params.id)
+    .eq('is_available', true)
+    .order('name', { ascending: true });
+  if (error) throw error;
+  res.json(dishes.map(mapDish));
 }));
 
 app.get('/api/orders/events', requireUser, requireCustomer, streamOrderEvents);
 
 app.post('/api/group-orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  if (!validId(req.body.restaurantId)) return res.status(400).json({ message: 'Choose a valid restaurant.' });
-  const restaurant = await Restaurant.findOne({
-    _id: req.body.restaurantId, isActive: true, isPublished: { $ne: false },
-    isAcceptingOrders: true, verificationStatus: { $in: ['approved', null] }
-  }).select('serviceAreas');
+  if (!validUuid(req.body.restaurantId)) return res.status(400).json({ message: 'Choose a valid restaurant.' });
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id,service_areas')
+    .eq('id', req.body.restaurantId)
+    .eq('is_active', true)
+    .eq('is_published', true)
+    .eq('is_accepting_orders', true)
+    .eq('verification_status', 'approved')
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   if (!restaurant) return res.status(404).json({ message: 'This restaurant is not currently accepting group orders.' });
   const deliveryArea = cleanString(req.body.deliveryArea);
-  if (deliveryArea.length > 80 || (restaurant.serviceAreas.length &&
-      !restaurant.serviceAreas.some(area => area.toLocaleLowerCase() === deliveryArea.toLocaleLowerCase()))) {
+  if (deliveryArea.length > 80 || ((restaurant.service_areas || []).length &&
+      !restaurant.service_areas.some(area => area.toLocaleLowerCase() === deliveryArea.toLocaleLowerCase()))) {
     return res.status(400).json({ message: 'Choose a hostel or neighborhood this restaurant serves.' });
   }
-  const group = await GroupOrder.create({
-    owner: req.user.id,
-    restaurant: restaurant.id,
-    inviteCode: randomBytes(9).toString('base64url'),
-    deliveryArea,
-    expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
-    participants: [{ user: req.user.id, items: [] }]
-  });
-  res.status(201).json({ inviteCode: group.inviteCode, expiresAt: group.expiresAt });
+  const inviteCode = randomBytes(9).toString('base64url');
+  const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const { data: group, error } = await getSupabaseAdmin()
+    .from('group_orders')
+    .insert({
+      owner_id: req.user.id,
+      restaurant_id: restaurant.id,
+      invite_code: inviteCode,
+      delivery_area: deliveryArea,
+      expires_at: expiresAt,
+      participants: [{ user: req.user.id, items: [] }]
+    })
+    .select('invite_code,expires_at')
+    .single();
+  if (error) throw error;
+  res.status(201).json({ inviteCode: group.invite_code, expiresAt: group.expires_at });
 }));
 
 app.get('/api/group-orders/:code', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  const group = await GroupOrder.findOne({ inviteCode: req.params.code }).populate('restaurant', 'name address image serviceAreas');
-  if (!group || group.status !== 'open' || group.expiresAt <= new Date()) {
-    if (group?.status === 'open' && group.expiresAt <= new Date()) {
-      group.status = 'expired';
-      await group.save();
+  const { data: group, error } = await getSupabaseAdmin()
+    .from('group_orders')
+    .select('*,restaurant:restaurants(*)')
+    .eq('invite_code', req.params.code)
+    .maybeSingle();
+  if (error) throw error;
+  if (!group || group.status !== 'open' || new Date(group.expires_at) <= new Date()) {
+    if (group?.status === 'open' && new Date(group.expires_at) <= new Date()) {
+      const { error: updateError } = await getSupabaseAdmin()
+        .from('group_orders')
+        .update({ status: 'expired' })
+        .eq('id', group.id)
+        .eq('status', 'open');
+      if (updateError) throw updateError;
     }
     return res.status(404).json({ message: 'This group order has closed or expired.' });
   }
+  const mappedGroup = mapGroupOrder(group, group.restaurant ? mapRestaurant(group.restaurant) : null);
   res.json({
-    _id: group.id,
-    inviteCode: group.inviteCode,
-    owner: group.owner.toString(),
-    restaurant: group.restaurant,
-    deliveryArea: group.deliveryArea,
-    expiresAt: group.expiresAt,
-    participants: group.participants.map(participant => ({
-      user: participant.user.toString(),
+    _id: mappedGroup.id,
+    inviteCode: mappedGroup.inviteCode,
+    owner: String(mappedGroup.owner),
+    restaurant: mappedGroup.restaurant,
+    deliveryArea: mappedGroup.deliveryArea,
+    expiresAt: mappedGroup.expiresAt,
+    participants: mappedGroup.participants.map(participant => ({
+      user: String(participant.user),
       itemCount: participant.items.reduce((sum, item) => sum + item.quantity, 0),
       items: participant.items
     }))
@@ -635,49 +1132,71 @@ app.get('/api/group-orders/:code', requireUser, requireCustomer, asyncRoute(asyn
 app.post('/api/group-orders/:code/items', requireUser, requireCustomer, asyncRoute(async (req, res) => {
   const dishId = req.body.dishId;
   const quantity = Number(req.body.quantity || 1);
-  if (!validId(dishId) || !Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+  if (!validUuid(dishId) || !Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
     return res.status(400).json({ message: 'Choose a valid menu item and quantity.' });
   }
-  const group = await GroupOrder.findOne({ inviteCode: req.params.code, status: 'open', expiresAt: { $gt: new Date() } });
+  const now = new Date().toISOString();
+  const { data: group, error: groupError } = await getSupabaseAdmin()
+    .from('group_orders')
+    .select('*')
+    .eq('invite_code', req.params.code)
+    .eq('status', 'open')
+    .gt('expires_at', now)
+    .maybeSingle();
+  if (groupError) throw groupError;
   if (!group) return res.status(404).json({ message: 'This group order has closed or expired.' });
-  const dish = await Dish.findOne({ _id: dishId, restaurant: group.restaurant, isAvailable: true });
+  const { data: dish, error: dishError } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('*')
+    .eq('id', dishId)
+    .eq('restaurant_id', group.restaurant_id)
+    .eq('is_available', true)
+    .maybeSingle();
+  if (dishError) throw dishError;
   if (!dish) return res.status(404).json({ message: 'That menu item is no longer available for this group order.' });
-  let participant = group.participants.find(item => item.user.equals(req.user.id));
-  if (!participant) {
-    group.participants.push({ user: req.user.id, items: [] });
-    participant = group.participants[group.participants.length - 1];
-  }
-  const existing = participant.items.find(item => item.dish.equals(dish.id));
-  if (existing) {
-    if (existing.quantity + quantity > 50) return res.status(400).json({ message: 'A group member cannot add more than 50 of one dish.' });
-    existing.quantity += quantity;
-  } else {
-    participant.items.push({ dish: dish.id, name: dish.name, unitPrice: dish.price, quantity });
-  }
-  await group.save();
-  res.json({ participants: group.participants.length });
+  const { data: participantCount, error } = await getSupabaseAdmin().rpc('add_group_order_item', {
+    p_group_id: group.id,
+    p_user_id: req.user.id,
+    p_dish_id: dish.id,
+    p_dish_name: dish.name,
+    p_unit_price: dish.price,
+    p_quantity: quantity
+  });
+  if (error) throw error;
+  if (participantCount === null) return res.status(409).json({ message: 'This group order has closed or expired.' });
+  if (participantCount === -1) return res.status(400).json({ message: 'A group member cannot add more than 50 of one dish.' });
+  if (participantCount === -2) return res.status(404).json({ message: 'That menu item is no longer available for this group order.' });
+  res.json({ participants: participantCount });
 }));
 
 app.post('/api/group-orders/:code/checkout', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  const group = await GroupOrder.findOneAndUpdate(
-    { inviteCode: req.params.code, owner: req.user.id, status: 'open', expiresAt: { $gt: new Date() } },
-    { $set: { status: 'checking_out' } },
-    { new: true }
-  );
+  const now = new Date().toISOString();
+  const { data: group, error } = await getSupabaseAdmin()
+    .from('group_orders')
+    .update({ status: 'checking_out' })
+    .eq('invite_code', req.params.code)
+    .eq('owner_id', req.user.id)
+    .eq('status', 'open')
+    .gt('expires_at', now)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
   if (!group) return res.status(409).json({ message: 'Only the organizer can check out an open group order.' });
   const items = new Map();
   for (const participant of group.participants) {
     for (const item of participant.items) {
       const current = items.get(String(item.dish)) || 0;
       if (current + item.quantity > 50) {
-        await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'open' } });
+        const { error: resetError } = await getSupabaseAdmin().from('group_orders').update({ status: 'open' }).eq('id', group.id).eq('status', 'checking_out');
+        if (resetError) throw resetError;
         return res.status(400).json({ message: 'The combined quantity of a dish cannot exceed 50.' });
       }
       items.set(String(item.dish), current + item.quantity);
     }
   }
   if (!items.size) {
-    await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'open' } });
+    const { error: resetError } = await getSupabaseAdmin().from('group_orders').update({ status: 'open' }).eq('id', group.id).eq('status', 'checking_out');
+    if (resetError) throw resetError;
     return res.status(400).json({ message: 'Add food to the group order before checkout.' });
   }
   try {
@@ -688,55 +1207,119 @@ app.post('/api/group-orders/:code/checkout', requireUser, requireCustomer, async
       fulfillmentMethod: 'delivery',
       scheduledFor: req.body.scheduledFor
     }, 'cod', group.id);
-    await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'checked_out', order: order.id } });
+    const { error: updateError } = await getSupabaseAdmin()
+      .from('group_orders')
+      .update({ status: 'checked_out', order_id: order.id })
+      .eq('id', group.id)
+      .eq('status', 'checking_out');
+    if (updateError) throw updateError;
     notifyCustomerByEmail(order, 'Your HostelMania group order is in', 'Your group order has been received by the restaurant.');
     return res.status(201).json({ orderId: order.id });
   } catch (error) {
-    await GroupOrder.updateOne({ _id: group.id, status: 'checking_out' }, { $set: { status: 'open' } });
+    const { error: resetError } = await getSupabaseAdmin()
+      .from('group_orders')
+      .update({ status: 'open' })
+      .eq('id', group.id)
+      .eq('status', 'checking_out');
+    if (resetError) throw resetError;
     throw error;
   }
 }));
 
 app.get('/api/orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  const groups = await GroupOrder.find({ 'participants.user': req.user.id }).distinct('_id');
-  const orders = await Order.find({ $or: [{ user: req.user.id }, { groupOrder: { $in: groups } }] }).sort({ createdAt: -1 })
-    .populate('restaurant', 'name').populate('courier', 'firstName').lean();
-  const reviews = await Review.find({ user: req.user.id, order: { $in: orders.map(order => order._id) } }).lean();
-  const reviewsByOrder = new Map(reviews.map(review => [String(review.order), review]));
-  res.json(orders.map(order => ({ ...order, review: reviewsByOrder.get(String(order._id)) || null })));
+  const { data: groupRows, error: groupError } = await getSupabaseAdmin().from('group_orders').select('id,participants');
+  if (groupError) throw groupError;
+  const groupIds = groupRows.filter(group => (group.participants || []).some(participant => String(participant.user) === req.user.id)).map(group => group.id);
+  const [directOrders, groupOrders] = await Promise.all([
+    getSupabaseAdmin().from('orders').select('*').eq('user_id', req.user.id),
+    groupIds.length ? getSupabaseAdmin().from('orders').select('*').in('group_order_id', groupIds) : Promise.resolve({ data: [], error: null })
+  ]);
+  if (directOrders.error) throw directOrders.error;
+  if (groupOrders.error) throw groupOrders.error;
+  const orderRows = [...new Map([...directOrders.data, ...groupOrders.data].map(order => [order.id, order])).values()]
+    .sort((left, right) => new Date(right.created_at) - new Date(left.created_at));
+  if (!orderRows.length) return res.json([]);
+  const restaurantIds = [...new Set(orderRows.map(order => order.restaurant_id))];
+  const courierIds = [...new Set(orderRows.map(order => order.courier_id).filter(Boolean))];
+  const [restaurantResult, courierResult, reviewsResult] = await Promise.all([
+    getSupabaseAdmin().from('restaurants').select('id,name').in('id', restaurantIds),
+    courierIds.length ? getSupabaseAdmin().from('users').select('id,first_name').in('id', courierIds) : Promise.resolve({ data: [], error: null }),
+    getSupabaseAdmin().from('reviews').select('*').eq('user_id', req.user.id).in('order_id', orderRows.map(order => order.id))
+  ]);
+  if (restaurantResult.error) throw restaurantResult.error;
+  if (courierResult.error) throw courierResult.error;
+  if (reviewsResult.error) throw reviewsResult.error;
+  const restaurantById = new Map(restaurantResult.data.map(item => [item.id, { _id: item.id, id: item.id, name: item.name }]));
+  const courierById = new Map(courierResult.data.map(item => [item.id, { _id: item.id, id: item.id, firstName: item.first_name }]));
+  const reviewByOrder = new Map(reviewsResult.data.map(review => [review.order_id, mapReview(review)]));
+  res.json(orderRows.map(row => ({
+    ...mapOrder(row, {
+      restaurant: restaurantById.get(row.restaurant_id) || row.restaurant_id,
+      courier: courierById.get(row.courier_id) || row.courier_id
+    }),
+    review: reviewByOrder.get(row.id) || null
+  })));
 }));
 
 app.get('/api/me/favorites', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  const user = await User.findById(req.user.id).select('favoriteRestaurants').populate({
-    path: 'favoriteRestaurants',
-    match: { isActive: true, isPublished: { $ne: false } },
-    populate: { path: 'category', select: 'name' }
-  }).lean();
-  res.json(user?.favoriteRestaurants || []);
+  const { data: favorites, error } = await getSupabaseAdmin()
+    .from('restaurant_favorites')
+    .select('restaurant_id')
+    .eq('user_id', req.user.id);
+  if (error) throw error;
+  if (!favorites.length) return res.json([]);
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*,category:categories(*)')
+    .in('id', favorites.map(favorite => favorite.restaurant_id))
+    .eq('is_active', true)
+    .eq('is_published', true);
+  if (restaurantError) throw restaurantError;
+  res.json(restaurants.map(restaurant => mapRestaurant(
+    restaurant,
+    restaurant.category ? mapCategory(restaurant.category) : null
+  )));
 }));
 
 app.put('/api/me/favorites/:restaurantId', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  if (!validId(req.params.restaurantId)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  const restaurant = await Restaurant.findOne({ _id: req.params.restaurantId, isActive: true, isPublished: { $ne: false } }).select('_id');
+  if (!validUuid(req.params.restaurantId)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('id', req.params.restaurantId)
+    .eq('is_active', true)
+    .eq('is_published', true)
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  const user = await User.findById(req.user.id).select('favoriteRestaurants');
-  const alreadySaved = user.favoriteRestaurants.some(id => id.equals(restaurant.id));
-  if (alreadySaved) user.favoriteRestaurants.pull(restaurant.id);
-  else user.favoriteRestaurants.addToSet(restaurant.id);
-  await user.save();
+  const client = getSupabaseAdmin();
+  const { data: existing, error: favoriteError } = await client
+    .from('restaurant_favorites')
+    .select('restaurant_id')
+    .eq('user_id', req.user.id)
+    .eq('restaurant_id', restaurant.id)
+    .maybeSingle();
+  if (favoriteError) throw favoriteError;
+  const result = existing
+    ? await client.from('restaurant_favorites').delete().eq('user_id', req.user.id).eq('restaurant_id', restaurant.id)
+    : await client.from('restaurant_favorites').insert({ user_id: req.user.id, restaurant_id: restaurant.id });
+  if (result.error) throw result.error;
+  const alreadySaved = Boolean(existing);
   res.json({ favorite: !alreadySaved });
 }));
 
 app.get('/api/me/referral', requireUser, requireCustomer, asyncRoute(async (req, res) => {
   const [invites, setting] = await Promise.all([
-    User.countDocuments({ referredBy: req.user.id }),
-    PlatformSetting.findOne({ key: 'referralRewardPoints' }).select('value').lean()
+    getSupabaseAdmin().from('users').select('id', { count: 'exact', head: true }).eq('referred_by', req.user.id),
+    getSupabaseAdmin().from('platform_settings').select('value').eq('key', 'referralRewardPoints').maybeSingle()
   ]);
+  if (invites.error) throw invites.error;
+  if (setting.error) throw setting.error;
   res.json({
     code: req.user.referralCode || '',
     inviteUrl: `${process.env.CLIENT_URL || 'http://localhost:5173'}/register?ref=${encodeURIComponent(req.user.referralCode || '')}`,
-    invitedStudents: invites,
-    rewardPoints: Number(setting?.value || 0)
+    invitedStudents: invites.count || 0,
+    rewardPoints: Number(setting.data?.value || 0)
   });
 }));
 
@@ -749,36 +1332,73 @@ app.get('/api/loyalty', requireUser, requireCustomer, (req, res) => {
 });
 
 app.get('/api/restaurants/:id/reviews', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  const reviews = await Review.find({ restaurant: req.params.id }).sort({ createdAt: -1 }).limit(50)
-    .populate('user', 'firstName').lean();
-  const [summary] = await Review.aggregate([
-    { $match: { restaurant: new mongoose.Types.ObjectId(req.params.id) } },
-    { $group: { _id: null, average: { $avg: '$rating' }, count: { $sum: 1 } } }
-  ]);
-  res.json({ reviews, average: Number((summary?.average || 0).toFixed(1)), count: summary?.count || 0 });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data: allReviews, error } = await getSupabaseAdmin()
+    .from('reviews')
+    .select('*')
+    .eq('restaurant_id', req.params.id)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  const visibleReviews = allReviews.slice(0, 50);
+  const userIds = [...new Set(visibleReviews.map(review => review.user_id))];
+  const { data: users, error: userError } = userIds.length
+    ? await getSupabaseAdmin().from('users').select('id,first_name').in('id', userIds)
+    : { data: [], error: null };
+  if (userError) throw userError;
+  const userById = new Map(users.map(user => [user.id, { _id: user.id, id: user.id, firstName: user.first_name }]));
+  const average = allReviews.length
+    ? Number((allReviews.reduce((sum, review) => sum + review.rating, 0) / allReviews.length).toFixed(1))
+    : 0;
+  res.json({
+    reviews: visibleReviews.map(review => mapReview(review, userById.get(review.user_id) || review.user_id)),
+    average,
+    count: allReviews.length
+  });
 }));
 
 app.get('/api/restaurants/:id/promotions', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   const now = new Date();
-  const promotions = await Promotion.find({
-    restaurant: req.params.id, isActive: true, startsAt: { $lte: now }, endsAt: { $gt: now }
-  }).select('code discountType discountValue minimumOrder endsAt').lean();
-  res.json(promotions);
+  const { data, error } = await getSupabaseAdmin()
+    .from('promotions')
+    .select('id,restaurant_id,owner_id,code,discount_type,discount_value,minimum_order,starts_at,ends_at,max_redemptions,redemption_count,is_active,created_at,updated_at')
+    .eq('restaurant_id', req.params.id)
+    .eq('is_active', true)
+    .lte('starts_at', now.toISOString())
+    .gt('ends_at', now.toISOString());
+  if (error) throw error;
+  res.json(data.map(mapPromotion));
 }));
 
 app.get('/api/restaurants/:id/meal-bundles', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  res.json(await MealBundle.find({ restaurant: req.params.id, isAvailable: true }).select('-owner').sort({ price: 1 }).lean());
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data, error } = await getSupabaseAdmin()
+    .from('meal_bundles')
+    .select('*')
+    .eq('restaurant_id', req.params.id)
+    .eq('is_available', true)
+    .order('price', { ascending: true });
+  if (error) throw error;
+  res.json(data.map(bundle => mapMealBundle(bundle, undefined)));
 }));
 
 app.post('/api/reviews/:id/report', requireUser, asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid review id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid review id.' });
   const reason = cleanString(req.body.reason);
   if (reason.length < 10 || reason.length > 500) return res.status(400).json({ message: 'Explain the issue in 10 to 500 characters.' });
-  if (!await Review.exists({ _id: req.params.id })) return res.status(404).json({ message: 'Review not found.' });
-  const report = await ReviewReport.create({ review: req.params.id, reporter: req.user.id, reason });
+  const { data: review, error: reviewError } = await getSupabaseAdmin()
+    .from('reviews')
+    .select('id')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (reviewError) throw reviewError;
+  if (!review) return res.status(404).json({ message: 'Review not found.' });
+  const { data: report, error } = await getSupabaseAdmin()
+    .from('review_reports')
+    .insert({ review_id: review.id, reporter_id: req.user.id, reason })
+    .select('status')
+    .single();
+  if (error) throw error;
   res.status(201).json({ status: report.status });
 }));
 
@@ -786,48 +1406,67 @@ app.use('/api/owner', requireUser, requireRestaurantOwner);
 
 app.get('/api/owner/events', streamOrderEvents);
 app.get('/api/owner/restaurants', asyncRoute(async (req, res) => {
-  const restaurants = await Restaurant.find({ owner: req.user.id }).populate('category', 'name').sort({ name: 1 }).lean();
-  res.json(restaurants);
+  const { data: restaurants, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*,category:categories(*)')
+    .eq('owner_id', req.user.id)
+    .order('name', { ascending: true });
+  if (error) throw error;
+  res.json(restaurants.map(restaurant => mapRestaurant(
+    restaurant,
+    restaurant.category ? mapCategory(restaurant.category) : null
+  )));
 }));
 
 app.post('/api/owner/restaurants', asyncRoute(async (req, res) => {
   const body = req.body;
-  if (!cleanString(body.name) || !validId(body.category) || !cleanString(body.address)) {
+  if (!cleanString(body.name) || !validUuid(body.category) || !cleanString(body.address)) {
     return res.status(400).json({ message: 'Restaurant name, category, and address are required.' });
   }
-  const restaurant = await Restaurant.create({
-    owner: req.user.id,
-    category: body.category,
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .insert({
+    owner_id: req.user.id,
+    category_id: body.category,
     name: cleanString(body.name),
     email: cleanString(body.email),
     phone: cleanString(body.phone),
     website: cleanString(body.website),
-    openingHours: cleanString(body.openingHours),
-    closingHours: cleanString(body.closingHours),
-    openingDays: cleanString(body.openingDays),
+    opening_hours: cleanString(body.openingHours),
+    closing_hours: cleanString(body.closingHours),
+    opening_days: cleanString(body.openingDays),
     address: cleanString(body.address),
-    serviceAreas: parseServiceAreas(body.serviceAreas),
-    pickupPoints: parseServiceAreas(body.pickupPoints),
-    minimumOrder: Number(body.minimumOrder || 0),
-    deliveryFee: Number(body.deliveryFee || 0),
-    preparationMinutes: Number(body.preparationMinutes || 30),
-    verificationStatus: 'pending',
+    service_areas: parseServiceAreas(body.serviceAreas),
+    pickup_points: parseServiceAreas(body.pickupPoints),
+    minimum_order: Number(body.minimumOrder || 0),
+    delivery_fee: Number(body.deliveryFee || 0),
+    preparation_minutes: Number(body.preparationMinutes || 30),
+    verification_status: 'pending',
     image: cleanString(body.image),
-    isActive: true,
-    isPublished: false
-  });
-  res.status(201).json(restaurant);
+    is_active: true,
+    is_published: false
+    })
+    .select('*,category:categories(*)')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapRestaurant(restaurant, restaurant.category ? mapCategory(restaurant.category) : null));
 }));
 
 app.patch('/api/owner/restaurants/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   const body = req.body;
-  if (!cleanString(body.name) || !validId(body.category) || !cleanString(body.address)) {
+  if (!cleanString(body.name) || !validUuid(body.category) || !cleanString(body.address)) {
     return res.status(400).json({ message: 'Restaurant name, category, and address are required.' });
   }
   const serviceAreas = parseServiceAreas(body.serviceAreas);
-  const existingRestaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id })
-    .select('isPublished verificationStatus name email phone website address');
+  const { data: existingRow, error: existingError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*')
+    .eq('id', req.params.id)
+    .eq('owner_id', req.user.id)
+    .maybeSingle();
+  if (existingError) throw existingError;
+  const existingRestaurant = existingRow ? mapRestaurant(existingRow) : null;
   if (!existingRestaurant) return res.status(404).json({ message: 'Restaurant not found.' });
   if (existingRestaurant.isPublished && !serviceAreas.length) {
     return res.status(409).json({ message: 'Keep at least one service area on a published restaurant, or unpublish it first.' });
@@ -837,90 +1476,161 @@ app.patch('/api/owner/restaurants/:id', asyncRoute(async (req, res) => {
     return value !== cleanString(existingRestaurant[field]);
   });
   const needsReview = businessDetailsChanged && existingRestaurant.verificationStatus === 'approved';
-  const restaurant = await Restaurant.findOneAndUpdate(
-    { _id: req.params.id, owner: req.user.id },
-    {
-      category: body.category,
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .update({
+      category_id: body.category,
       name: cleanString(body.name),
       email: cleanString(body.email),
       phone: cleanString(body.phone),
       website: cleanString(body.website),
-      openingHours: cleanString(body.openingHours),
-      closingHours: cleanString(body.closingHours),
-      openingDays: cleanString(body.openingDays),
+      opening_hours: cleanString(body.openingHours),
+      closing_hours: cleanString(body.closingHours),
+      opening_days: cleanString(body.openingDays),
       address: cleanString(body.address),
-      serviceAreas,
-      pickupPoints: parseServiceAreas(body.pickupPoints),
-      minimumOrder: Number(body.minimumOrder || 0),
-      deliveryFee: Number(body.deliveryFee || 0),
-      preparationMinutes: Number(body.preparationMinutes || 30),
-      ...(needsReview ? { verificationStatus: 'pending', isPublished: false } : {}),
+      service_areas: serviceAreas,
+      pickup_points: parseServiceAreas(body.pickupPoints),
+      minimum_order: Number(body.minimumOrder || 0),
+      delivery_fee: Number(body.deliveryFee || 0),
+      preparation_minutes: Number(body.preparationMinutes || 30),
+      ...(needsReview ? { verification_status: 'pending', is_published: false } : {}),
       image: cleanString(body.image)
-    },
-    { new: true, runValidators: true }
-  ).populate('category', 'name');
+    })
+    .eq('id', req.params.id)
+    .eq('owner_id', req.user.id)
+    .select('*,category:categories(*)')
+    .maybeSingle();
+  if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  res.json(restaurant);
+  res.json(mapRestaurant(restaurant, restaurant.category ? mapCategory(restaurant.category) : null));
 }));
 
 app.patch('/api/owner/restaurants/:id/publish', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   if (typeof req.body.isPublished !== 'boolean') return res.status(400).json({ message: 'Choose whether the restaurant should be published.' });
-  const restaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id });
+  const { data: restaurantRow, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*')
+    .eq('id', req.params.id)
+    .eq('owner_id', req.user.id)
+    .maybeSingle();
+  if (error) throw error;
+  const restaurant = restaurantRow ? mapRestaurant(restaurantRow) : null;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
   if (req.body.isPublished) {
     if (restaurant.verificationStatus !== 'approved') {
       return res.status(409).json({ message: 'Your restaurant must be approved by an administrator before publishing.' });
     }
     if (!restaurant.serviceAreas.length) return res.status(409).json({ message: 'Add at least one hostel or neighborhood before publishing.' });
-    if (!await Dish.exists({ restaurant: restaurant.id, isAvailable: true })) {
+    const { data: availableDish, error: dishError } = await getSupabaseAdmin()
+      .from('dishes')
+      .select('id')
+      .eq('restaurant_id', restaurant.id)
+      .eq('is_available', true)
+      .limit(1)
+      .maybeSingle();
+    if (dishError) throw dishError;
+    if (!availableDish) {
       return res.status(409).json({ message: 'Add at least one available menu item before publishing.' });
     }
   }
-  restaurant.isPublished = req.body.isPublished;
-  await restaurant.save();
-  res.json(restaurant);
+  const { data: updated, error: updateError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .update({ is_published: req.body.isPublished })
+    .eq('id', restaurant.id)
+    .eq('owner_id', req.user.id)
+    .select('*')
+    .single();
+  if (updateError) throw updateError;
+  res.json(mapRestaurant(updated));
 }));
 
 app.patch('/api/owner/restaurants/:id/operations', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   if (typeof req.body.isAcceptingOrders !== 'boolean') return res.status(400).json({ message: 'Choose whether the restaurant is accepting orders.' });
   const preparationMinutes = req.body.preparationMinutes === undefined ? undefined : Number(req.body.preparationMinutes);
   if (preparationMinutes !== undefined && (!Number.isInteger(preparationMinutes) || preparationMinutes < 5 || preparationMinutes > 240)) {
     return res.status(400).json({ message: 'Preparation time must be between 5 and 240 minutes.' });
   }
-  const restaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id });
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .update({
+      is_accepting_orders: req.body.isAcceptingOrders,
+      ...(preparationMinutes !== undefined ? { preparation_minutes: preparationMinutes } : {})
+    })
+    .eq('id', req.params.id)
+    .eq('owner_id', req.user.id)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  restaurant.isAcceptingOrders = req.body.isAcceptingOrders;
-  if (preparationMinutes !== undefined) restaurant.preparationMinutes = preparationMinutes;
-  await restaurant.save();
-  res.json(restaurant);
+  res.json(mapRestaurant(restaurant));
 }));
 
 app.get('/api/owner/analytics', asyncRoute(async (req, res) => {
-  const restaurantIds = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  const [summary] = await Order.aggregate([
-    { $match: { restaurant: { $in: restaurantIds }, status: 'closed' } },
-    { $group: { _id: null, orders: { $sum: 1 }, sales: { $sum: '$total' } } }
-  ]);
-  const popular = await Order.aggregate([
-    { $match: { restaurant: { $in: restaurantIds }, status: 'closed' } },
-    { $unwind: '$items' },
-    { $group: { _id: '$items.name', quantity: { $sum: '$items.quantity' }, sales: { $sum: { $multiply: ['$items.unitPrice', '$items.quantity'] } } } },
-    { $sort: { quantity: -1 } },
-    { $limit: 5 }
-  ]);
-  res.json({ completedOrders: summary?.orders || 0, sales: summary?.sales || 0, popularItems: popular });
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  const restaurantIds = restaurants.map(restaurant => restaurant.id);
+  if (!restaurantIds.length) return res.json({ completedOrders: 0, sales: 0, popularItems: [] });
+  const { data: orders, error } = await getSupabaseAdmin()
+    .from('orders')
+    .select('total,items')
+    .in('restaurant_id', restaurantIds)
+    .eq('status', 'closed');
+  if (error) throw error;
+  const popularByName = new Map();
+  for (const order of orders) {
+    for (const item of order.items || []) {
+      const current = popularByName.get(item.name) || { _id: item.name, quantity: 0, sales: 0 };
+      current.quantity += item.quantity;
+      current.sales += item.unitPrice * item.quantity;
+      popularByName.set(item.name, current);
+    }
+  }
+  const popularItems = [...popularByName.values()]
+    .sort((left, right) => right.quantity - left.quantity)
+    .slice(0, 5);
+  res.json({
+    completedOrders: orders.length,
+    sales: orders.reduce((sum, order) => sum + Number(order.total), 0),
+    popularItems
+  });
 }));
 
 app.get('/api/owner/promotions', asyncRoute(async (req, res) => {
-  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  res.json(await Promotion.find({ restaurant: { $in: restaurants } }).populate('restaurant', 'name').sort({ createdAt: -1 }).lean());
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id,name')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  if (!restaurants.length) return res.json([]);
+  const { data: promotions, error } = await getSupabaseAdmin()
+    .from('promotions')
+    .select('*')
+    .in('restaurant_id', restaurants.map(restaurant => restaurant.id))
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  const nameById = new Map(restaurants.map(restaurant => [restaurant.id, { _id: restaurant.id, id: restaurant.id, name: restaurant.name }]));
+  res.json(promotions.map(promotion => mapPromotion(promotion) && ({
+    ...mapPromotion(promotion),
+    restaurant: nameById.get(promotion.restaurant_id) || promotion.restaurant_id
+  })));
 }));
 
 app.post('/api/owner/promotions', asyncRoute(async (req, res) => {
   const body = req.body;
-  const restaurant = await Restaurant.findOne({ _id: body.restaurantId, owner: req.user.id, verificationStatus: 'approved' }).select('_id');
+  if (!validUuid(body.restaurantId)) return res.status(404).json({ message: 'Approved restaurant not found.' });
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('id', body.restaurantId)
+    .eq('owner_id', req.user.id)
+    .eq('verification_status', 'approved')
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   if (!restaurant) return res.status(404).json({ message: 'Approved restaurant not found.' });
   const code = cleanString(body.code).toUpperCase();
   const discountType = body.discountType;
@@ -937,33 +1647,66 @@ app.post('/api/owner/promotions', asyncRoute(async (req, res) => {
       (maxRedemptions !== null && (!Number.isInteger(maxRedemptions) || maxRedemptions < 1))) {
     return res.status(400).json({ message: 'Enter a valid code, discount, date range, and optional redemption limit.' });
   }
-  const promotion = await Promotion.create({
-    restaurant: restaurant.id, owner: req.user.id, code, discountType, discountValue,
-    minimumOrder, startsAt, endsAt, maxRedemptions
-  });
-  res.status(201).json(promotion);
+  const { data: promotion, error } = await getSupabaseAdmin()
+    .from('promotions')
+    .insert({
+      restaurant_id: restaurant.id,
+      owner_id: req.user.id,
+      code,
+      discount_type: discountType,
+      discount_value: discountValue,
+      minimum_order: minimumOrder,
+      starts_at: startsAt.toISOString(),
+      ends_at: endsAt.toISOString(),
+      max_redemptions: maxRedemptions
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapPromotion(promotion));
 }));
 
 app.delete('/api/owner/promotions/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid promotion id.' });
-  const restaurantIds = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  const promotion = await Promotion.findOneAndUpdate(
-    { _id: req.params.id, restaurant: { $in: restaurantIds } },
-    { $set: { isActive: false } },
-    { new: true }
-  );
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid promotion id.' });
+  const { data: promotion, error } = await getSupabaseAdmin()
+    .from('promotions')
+    .update({ is_active: false })
+    .eq('id', req.params.id)
+    .eq('owner_id', req.user.id)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
   if (!promotion) return res.status(404).json({ message: 'Promotion not found.' });
-  res.json(promotion);
+  res.json(mapPromotion(promotion));
 }));
 
 app.get('/api/owner/meal-bundles', asyncRoute(async (req, res) => {
-  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  res.json(await MealBundle.find({ restaurant: { $in: restaurants } }).populate('restaurant', 'name').sort({ createdAt: -1 }).lean());
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id,name')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  if (!restaurants.length) return res.json([]);
+  const { data: bundles, error } = await getSupabaseAdmin()
+    .from('meal_bundles')
+    .select('*')
+    .in('restaurant_id', restaurants.map(restaurant => restaurant.id))
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  const nameById = new Map(restaurants.map(restaurant => [restaurant.id, { _id: restaurant.id, id: restaurant.id, name: restaurant.name }]));
+  res.json(bundles.map(bundle => mapMealBundle(bundle, nameById.get(bundle.restaurant_id) || bundle.restaurant_id)));
 }));
 
 app.post('/api/owner/meal-bundles', asyncRoute(async (req, res) => {
   const body = req.body;
-  const restaurant = await Restaurant.findOne({ _id: body.restaurantId, owner: req.user.id, verificationStatus: 'approved' }).select('_id');
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('id', body.restaurantId)
+    .eq('owner_id', req.user.id)
+    .eq('verification_status', 'approved')
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   const mealsIncluded = Number(body.mealsIncluded);
   const price = Number(body.price);
   const validityDays = Number(body.validityDays);
@@ -972,109 +1715,209 @@ app.post('/api/owner/meal-bundles', asyncRoute(async (req, res) => {
       !Number.isInteger(validityDays) || validityDays < 1 || validityDays > 365) {
     return res.status(400).json({ message: 'Provide an approved restaurant, bundle name, meal count, price, and validity period.' });
   }
-  res.status(201).json(await MealBundle.create({
-    restaurant: restaurant.id, owner: req.user.id, name: cleanString(body.name),
-    description: cleanString(body.description), mealsIncluded, price, validityDays
-  }));
+  const { data: bundle, error } = await getSupabaseAdmin()
+    .from('meal_bundles')
+    .insert({
+      restaurant_id: restaurant.id,
+      owner_id: req.user.id,
+      name: cleanString(body.name),
+      description: cleanString(body.description),
+      meals_included: mealsIncluded,
+      price,
+      validity_days: validityDays
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapMealBundle(bundle));
 }));
 
 app.get('/api/owner/restaurants/:id/dishes', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  const restaurant = await Restaurant.findOne({ _id: req.params.id, owner: req.user.id }).select('_id');
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('id', req.params.id)
+    .eq('owner_id', req.user.id)
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  res.json(await Dish.find({ restaurant: restaurant.id }).sort({ name: 1 }).lean());
+  const { data: dishes, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('*')
+    .eq('restaurant_id', restaurant.id)
+    .order('name', { ascending: true });
+  if (error) throw error;
+  res.json(dishes.map(mapDish));
 }));
 
 app.post('/api/owner/dishes', asyncRoute(async (req, res) => {
   const body = req.body;
   const price = Number(body.price);
-  if (!validId(body.restaurantId) || !cleanString(body.name) || !Number.isFinite(price) || price < 0) {
+  if (!validUuid(body.restaurantId) || !cleanString(body.name) || !Number.isFinite(price) || price < 0) {
     return res.status(400).json({ message: 'Dish name, restaurant, and a valid price are required.' });
   }
-  const restaurant = await Restaurant.findOne({ _id: body.restaurantId, owner: req.user.id }).select('_id');
+  const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('id', body.restaurantId)
+    .eq('owner_id', req.user.id)
+    .maybeSingle();
+  if (restaurantError) throw restaurantError;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  const dish = await Dish.create({
-    restaurant: restaurant.id,
+  const { data: dish, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .insert({
+    restaurant_id: restaurant.id,
     name: cleanString(body.name),
     description: cleanString(body.description),
     ingredients: parseServiceAreas(body.ingredients),
     allergens: parseServiceAreas(body.allergens),
-    dietaryTags: parseServiceAreas(body.dietaryTags),
-    spiceLevel: body.spiceLevel || 'none',
-    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
+    dietary_tags: parseServiceAreas(body.dietaryTags),
+    spice_level: body.spiceLevel || 'none',
+    modifier_groups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
     price,
     image: cleanString(body.image)
-  });
-  res.status(201).json(dish);
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapDish(dish));
 }));
 
 app.patch('/api/owner/dishes/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
   const body = req.body;
   const price = Number(body.price);
   if (!cleanString(body.name) || !Number.isFinite(price) || price < 0) {
     return res.status(400).json({ message: 'Dish name and a valid price are required.' });
   }
-  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  const currentDish = await Dish.findOne({ _id: req.params.id, restaurant: { $in: restaurants } });
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  const restaurantIds = restaurants.map(restaurant => restaurant.id);
+  const { data: dishRow, error: dishError } = restaurantIds.length
+    ? await getSupabaseAdmin().from('dishes').select('*').eq('id', req.params.id).in('restaurant_id', restaurantIds).maybeSingle()
+    : { data: null, error: null };
+  if (dishError) throw dishError;
+  const currentDish = dishRow ? mapDish(dishRow) : null;
   if (!currentDish) return res.status(404).json({ message: 'Menu item not found.' });
   if (body.isAvailable === false && currentDish.isAvailable) {
     const [availableCount, restaurant] = await Promise.all([
-      Dish.countDocuments({ restaurant: currentDish.restaurant, isAvailable: true }),
-      Restaurant.findOne({ _id: currentDish.restaurant, owner: req.user.id }).select('isPublished')
+      getSupabaseAdmin().from('dishes').select('id', { count: 'exact', head: true }).eq('restaurant_id', currentDish.restaurant).eq('is_available', true),
+      getSupabaseAdmin().from('restaurants').select('is_published').eq('id', currentDish.restaurant).eq('owner_id', req.user.id).maybeSingle()
     ]);
-    if (restaurant?.isPublished && availableCount <= 1) {
+    if (availableCount.error) throw availableCount.error;
+    if (restaurant.error) throw restaurant.error;
+    if (restaurant.data?.is_published && availableCount.count <= 1) {
       return res.status(409).json({ message: 'Unpublish this restaurant before pausing its last available menu item.' });
     }
   }
-  currentDish.set({
+  const { data: updated, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .update({
     name: cleanString(body.name),
     description: cleanString(body.description),
     ingredients: parseServiceAreas(body.ingredients),
     allergens: parseServiceAreas(body.allergens),
-    dietaryTags: parseServiceAreas(body.dietaryTags),
-    spiceLevel: body.spiceLevel || 'none',
-    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
+    dietary_tags: parseServiceAreas(body.dietaryTags),
+    spice_level: body.spiceLevel || 'none',
+    modifier_groups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
     price,
     image: cleanString(body.image),
-    isAvailable: body.isAvailable !== false
-  });
-  await currentDish.save();
-  res.json(currentDish);
+    is_available: body.isAvailable !== false
+    })
+    .eq('id', currentDish.id)
+    .in('restaurant_id', restaurantIds)
+    .select('*')
+    .single();
+  if (error) throw error;
+  res.json(mapDish(updated));
 }));
 
 app.delete('/api/owner/dishes/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
-  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  const dish = await Dish.findOne({ _id: req.params.id, restaurant: { $in: restaurants } });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  const restaurantIds = restaurants.map(restaurant => restaurant.id);
+  const { data: dishRow, error: dishError } = restaurantIds.length
+    ? await getSupabaseAdmin().from('dishes').select('*').eq('id', req.params.id).in('restaurant_id', restaurantIds).maybeSingle()
+    : { data: null, error: null };
+  if (dishError) throw dishError;
+  const dish = dishRow ? mapDish(dishRow) : null;
   if (!dish) return res.status(404).json({ message: 'Menu item not found.' });
   if (dish.isAvailable) {
     const [availableCount, restaurant] = await Promise.all([
-      Dish.countDocuments({ restaurant: dish.restaurant, isAvailable: true }),
-      Restaurant.findOne({ _id: dish.restaurant, owner: req.user.id }).select('isPublished')
+      getSupabaseAdmin().from('dishes').select('id', { count: 'exact', head: true }).eq('restaurant_id', dish.restaurant).eq('is_available', true),
+      getSupabaseAdmin().from('restaurants').select('is_published').eq('id', dish.restaurant).eq('owner_id', req.user.id).maybeSingle()
     ]);
-    if (restaurant?.isPublished && availableCount <= 1) {
+    if (availableCount.error) throw availableCount.error;
+    if (restaurant.error) throw restaurant.error;
+    if (restaurant.data?.is_published && availableCount.count <= 1) {
       return res.status(409).json({ message: 'Unpublish this restaurant before pausing its last available menu item.' });
     }
   }
-  dish.isAvailable = false;
-  await dish.save();
-  res.json(dish);
+  const { data: updated, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .update({ is_available: false })
+    .eq('id', dish.id)
+    .in('restaurant_id', restaurantIds)
+    .select('*')
+    .single();
+  if (error) throw error;
+  res.json(mapDish(updated));
 }));
 
 app.get('/api/owner/orders', asyncRoute(async (req, res) => {
-  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  const orders = await Order.find({ restaurant: { $in: restaurants } }).sort({ createdAt: -1 })
-    .populate('user', 'firstName lastName phone address').populate('restaurant', 'name').lean();
-  res.json(orders);
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id,name')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  const restaurantIds = restaurants.map(restaurant => restaurant.id);
+  if (!restaurantIds.length) return res.json([]);
+  const { data: orders, error } = await getSupabaseAdmin()
+    .from('orders')
+    .select('*')
+    .in('restaurant_id', restaurantIds)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  if (!orders.length) return res.json([]);
+  const userIds = [...new Set(orders.map(order => order.user_id))];
+  const [usersResult] = await Promise.all([
+    getSupabaseAdmin().from('users').select('id,first_name,last_name,phone,address').in('id', userIds)
+  ]);
+  if (usersResult.error) throw usersResult.error;
+  const restaurantById = new Map(restaurants.map(restaurant => [restaurant.id, { _id: restaurant.id, id: restaurant.id, name: restaurant.name }]));
+  const userById = new Map(usersResult.data.map(user => [user.id, {
+    _id: user.id, id: user.id, firstName: user.first_name, lastName: user.last_name, phone: user.phone, address: user.address
+  }]));
+  res.json(orders.map(order => mapOrder(order, {
+    user: userById.get(order.user_id) || order.user_id,
+    restaurant: restaurantById.get(order.restaurant_id) || order.restaurant_id
+  })));
 }));
 
 app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
   const status = req.body.status;
   if (!Object.hasOwn(orderTransitions, status)) return res.status(400).json({ message: 'Choose a valid order status.' });
-  const restaurants = await Restaurant.find({ owner: req.user.id }).distinct('_id');
-  const order = await Order.findOne({ _id: req.params.id, restaurant: { $in: restaurants } });
+  const { data: restaurants, error: restaurantError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id,preparation_minutes')
+    .eq('owner_id', req.user.id);
+  if (restaurantError) throw restaurantError;
+  const restaurantById = new Map(restaurants.map(restaurant => [restaurant.id, restaurant]));
+  const { data: orderRow, error: orderError } = restaurants.length
+    ? await getSupabaseAdmin().from('orders').select('*').eq('id', req.params.id).in('restaurant_id', [...restaurantById.keys()]).maybeSingle()
+    : { data: null, error: null };
+  if (orderError) throw orderError;
+  const order = orderRow ? mapOrder(orderRow) : null;
   if (!order) return res.status(404).json({ message: 'Order not found.' });
   if (status === order.status) return res.json(order);
   if (!orderTransitions[order.status]?.includes(status)) {
@@ -1087,35 +1930,51 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
     return res.status(409).json({ message: 'This order has a verified payment. Resolve its refund before cancelling it.' });
   }
   const previousStatus = order.status;
-  order.status = status;
-  if (status === 'rejected' && order.payment.status === 'pending') order.payment.status = 'cancelled';
+  const updates = {
+    status,
+    status_history: [
+      ...order.statusHistory,
+      { status, note: cleanString(req.body.note), changedAt: new Date().toISOString() }
+    ]
+  };
+  if (status === 'rejected' && order.payment.status === 'pending') updates.payment_status = 'cancelled';
+  let estimatedReadyAt = order.estimatedReadyAt;
   if (status === 'in process') {
-    const restaurant = await Restaurant.findById(order.restaurant).select('preparationMinutes');
     const suppliedEta = req.body.estimatedReadyAt ? new Date(req.body.estimatedReadyAt) : null;
     if (suppliedEta && (!Number.isFinite(suppliedEta.getTime()) || suppliedEta <= new Date())) {
       return res.status(400).json({ message: 'Choose a preparation estimate in the future.' });
     }
-    order.estimatedReadyAt = suppliedEta || order.scheduledFor || new Date(Date.now() + (restaurant?.preparationMinutes || 30) * 60 * 1000);
+    estimatedReadyAt = suppliedEta || (order.scheduledFor ? new Date(order.scheduledFor) : null) ||
+      new Date(Date.now() + (restaurantById.get(order.restaurant)?.preparation_minutes || 30) * 60 * 1000);
+    updates.estimated_ready_at = estimatedReadyAt.toISOString();
   }
-  order.statusHistory.push({ status, note: cleanString(req.body.note) });
-  await order.save();
+  const { data: updatedRow, error: updateError } = await getSupabaseAdmin()
+    .from('orders')
+    .update(updates)
+    .eq('id', order.id)
+    .eq('status', previousStatus)
+    .select('*')
+    .maybeSingle();
+  if (updateError) throw updateError;
+  if (!updatedRow) return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
+  const updatedOrder = mapOrder(updatedRow);
   if (status === 'closed') {
-    await awardLoyaltyPoints(order);
-    await awardReferralReward(order);
+    await awardLoyaltyPoints(updatedOrder);
+    await awardReferralReward(updatedOrder);
   }
   if (status === 'rejected') {
-    await refundRedeemedPoints(order);
-    await releasePromotionRedemption(order);
+    await refundRedeemedPoints(updatedOrder);
+    await releasePromotionRedemption(updatedOrder);
   }
-  await publishOrderUpdateToParticipants(order);
+  await publishOrderUpdateToParticipants(updatedOrder);
   const detail = {
     'in process': 'The restaurant accepted your order and is preparing it.',
     'out for delivery': 'Your restaurant has sent your order out for delivery.',
     closed: 'Your order has been delivered.',
     rejected: 'The restaurant could not complete your order.'
   }[status] || 'Your order status was updated.';
-  if (previousStatus !== status) notifyCustomerByEmail(order, 'Your HostelMania order status changed', detail);
-  res.json(order);
+  if (previousStatus !== status) notifyCustomerByEmail(updatedOrder, 'Your HostelMania order status changed', detail);
+  res.json(updatedOrder);
 }));
 
 app.post('/api/orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
@@ -1131,13 +1990,28 @@ app.post('/api/payments/sslcommerz', requireUser, requireCustomer, asyncRoute(as
     const session = await createSslCommerzSession({ order, user: req.user, config });
     return res.status(201).json({ orderId: order.id, gatewayUrl: session.gatewayUrl });
   } catch (error) {
-    order.status = 'rejected';
-    order.payment.status = 'failed';
-    order.statusHistory.push({ status: 'rejected', note: 'Online payment checkout could not be started.' });
-    await order.save();
-    await refundRedeemedPoints(order);
-    await releasePromotionRedemption(order);
-    await publishOrderUpdateToParticipants(order);
+    const updatedOrder = {
+      ...order,
+      status: 'rejected',
+      payment: { ...order.payment, status: 'failed' },
+      statusHistory: [
+        ...order.statusHistory,
+        { status: 'rejected', note: 'Online payment checkout could not be started.', changedAt: new Date().toISOString() }
+      ]
+    };
+    const { error: updateError } = await getSupabaseAdmin()
+      .from('orders')
+      .update({
+        status: 'rejected',
+        payment_status: 'failed',
+        status_history: updatedOrder.statusHistory
+      })
+      .eq('id', order.id)
+      .eq('payment_status', 'pending');
+    if (updateError) throw updateError;
+    await refundRedeemedPoints(updatedOrder);
+    await releasePromotionRedemption(updatedOrder);
+    await publishOrderUpdateToParticipants(updatedOrder);
     throw error;
   }
 }));
@@ -1146,7 +2020,13 @@ async function verifyPaymentCallback(req, res, next, responseMode) {
   try {
     const tranId = cleanString(req.body.tran_id);
     if (!tranId) throw new PaymentGatewayError('Payment callback is missing its order reference.', 400);
-    const order = await Order.findOne({ 'payment.gatewayTranId': tranId });
+    const { data: row, error: orderError } = await getSupabaseAdmin()
+      .from('orders')
+      .select('*')
+      .eq('gateway_tran_id', tranId)
+      .maybeSingle();
+    if (orderError) throw orderError;
+    const order = row ? mapOrder(row) : null;
     if (!order) throw new PaymentGatewayError('Payment order was not found.', 404);
     if (order.payment.status !== 'paid') {
       const valId = cleanString(req.body.val_id);
@@ -1155,15 +2035,24 @@ async function verifyPaymentCallback(req, res, next, responseMode) {
       if (!matchesSslCommerzPayment(result, { tranId: order.payment.gatewayTranId, amount: order.total })) {
         throw new PaymentGatewayError('The payment could not be verified.', 400);
       }
-      const updated = await Order.findOneAndUpdate(
-        { _id: order._id, 'payment.status': { $ne: 'paid' } },
-        {
-          $set: { 'payment.status': 'paid', 'payment.gatewayValId': valId, 'payment.paidAt': new Date() },
-          $push: { statusHistory: { status: order.status, note: 'Payment verified by the provider.' } }
-        },
-        { new: true, runValidators: true }
-      );
-      if (updated) {
+      const { data: updatedRow, error: updateError } = await getSupabaseAdmin()
+        .from('orders')
+        .update({
+          payment_status: 'paid',
+          gateway_val_id: valId,
+          paid_at: new Date().toISOString(),
+          status_history: [
+            ...order.statusHistory,
+            { status: order.status, note: 'Payment verified by the provider.', changedAt: new Date().toISOString() }
+          ]
+        })
+        .eq('id', order.id)
+        .neq('payment_status', 'paid')
+        .select('*')
+        .maybeSingle();
+      if (updateError) throw updateError;
+      if (updatedRow) {
+        const updated = mapOrder(updatedRow);
         await publishOrderUpdateToParticipants(updated);
         notifyCustomerByEmail(updated, 'Payment received for your HostelMania order', 'Your online payment was verified successfully.');
       }
@@ -1185,13 +2074,38 @@ async function failPaymentCallback(req, res, next, finalStatus) {
   try {
     const tranId = cleanString(req.body.tran_id);
     if (!tranId) throw new PaymentGatewayError('Payment callback is missing its order reference.', 400);
-    const order = await Order.findOne({ 'payment.gatewayTranId': tranId });
+    const { data: row, error: orderError } = await getSupabaseAdmin()
+      .from('orders')
+      .select('*')
+      .eq('gateway_tran_id', tranId)
+      .maybeSingle();
+    if (orderError) throw orderError;
+    let order = row ? mapOrder(row) : null;
     if (!order) throw new PaymentGatewayError('Payment order was not found.', 404);
     if (order.payment.status === 'pending') {
-      order.payment.status = finalStatus;
-      order.status = 'rejected';
-      order.statusHistory.push({ status: 'rejected', note: finalStatus === 'cancelled' ? 'Online payment was cancelled.' : 'Online payment failed.' });
-      await order.save();
+      const statusHistory = [
+        ...order.statusHistory,
+        {
+          status: 'rejected',
+          note: finalStatus === 'cancelled' ? 'Online payment was cancelled.' : 'Online payment failed.',
+          changedAt: new Date().toISOString()
+        }
+      ];
+      const { data: updatedRow, error: updateError } = await getSupabaseAdmin()
+        .from('orders')
+        .update({ payment_status: finalStatus, status: 'rejected', status_history: statusHistory })
+        .eq('id', order.id)
+        .eq('payment_status', 'pending')
+        .select('*')
+        .maybeSingle();
+      if (updateError) throw updateError;
+      if (updatedRow) {
+        order = mapOrder(updatedRow);
+      } else {
+        const { data: current, error } = await getSupabaseAdmin().from('orders').select('*').eq('id', order.id).single();
+        if (error) throw error;
+        order = mapOrder(current);
+      }
       await refundRedeemedPoints(order);
       await releasePromotionRedemption(order);
       await publishOrderUpdateToParticipants(order);
@@ -1209,8 +2123,15 @@ app.post('/api/payments/sslcommerz/fail', (req, res, next) => failPaymentCallbac
 app.post('/api/payments/sslcommerz/cancel', (req, res, next) => failPaymentCallback(req, res, next, 'cancelled'));
 
 app.post('/api/orders/:id/review', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
-  const order = await Order.findOne({ _id: req.params.id, user: req.user.id });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const { data: row, error: orderError } = await getSupabaseAdmin()
+    .from('orders')
+    .select('*')
+    .eq('id', req.params.id)
+    .eq('user_id', req.user.id)
+    .maybeSingle();
+  if (orderError) throw orderError;
+  const order = row ? mapOrder(row) : null;
   if (!order) return res.status(404).json({ message: 'Order not found.' });
   if (order.status !== 'closed') return res.status(409).json({ message: 'You can review an order after it has been delivered.' });
   const rating = Number(req.body.rating);
@@ -1218,42 +2139,84 @@ app.post('/api/orders/:id/review', requireUser, requireCustomer, asyncRoute(asyn
   if (!Number.isInteger(rating) || rating < 1 || rating > 5 || comment.length > 1000) {
     return res.status(400).json({ message: 'Choose a rating from 1 to 5 and keep your comment under 1,000 characters.' });
   }
-  const review = await Review.create({ user: req.user.id, order: order.id, restaurant: order.restaurant, rating, comment });
-  res.status(201).json(review);
+  const { data: review, error } = await getSupabaseAdmin()
+    .from('reviews')
+    .insert({
+      user_id: req.user.id,
+      order_id: order.id,
+      restaurant_id: order.restaurant,
+      rating,
+      comment
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapReview(review));
 }));
 
 app.patch('/api/orders/:id/cancel', requireUser, requireCustomer, asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
-  const order = await Order.findOne({ _id: req.params.id, user: req.user.id });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const { data: row, error: orderError } = await getSupabaseAdmin()
+    .from('orders')
+    .select('*')
+    .eq('id', req.params.id)
+    .eq('user_id', req.user.id)
+    .maybeSingle();
+  if (orderError) throw orderError;
+  const order = row ? mapOrder(row) : null;
   if (!order) return res.status(404).json({ message: 'Order not found.' });
   if (order.status !== 'pending') return res.status(409).json({ message: 'Only orders that have not been dispatched can be cancelled.' });
-  order.status = 'rejected';
-  order.statusHistory.push({ status: 'rejected', note: 'Cancelled by customer.' });
-  if (order.payment.status === 'pending') order.payment.status = 'cancelled';
-  await order.save();
-  await refundRedeemedPoints(order);
-  await releasePromotionRedemption(order);
-  await publishOrderUpdateToParticipants(order);
-  notifyCustomerByEmail(order, 'Your HostelMania order was cancelled', 'Your order was cancelled and any reserved reward points were restored.');
-  return res.json(order);
+  const statusHistory = [
+    ...order.statusHistory,
+    { status: 'rejected', note: 'Cancelled by customer.', changedAt: new Date().toISOString() }
+  ];
+  const { data: updatedRow, error } = await getSupabaseAdmin()
+    .from('orders')
+    .update({
+      status: 'rejected',
+      payment_status: order.payment.status === 'pending' ? 'cancelled' : order.payment.status,
+      status_history: statusHistory
+    })
+    .eq('id', order.id)
+    .eq('user_id', req.user.id)
+    .eq('status', 'pending')
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
+  if (!updatedRow) return res.status(409).json({ message: 'Only orders that have not been dispatched can be cancelled.' });
+  const updatedOrder = mapOrder(updatedRow);
+  await refundRedeemedPoints(updatedOrder);
+  await releasePromotionRedemption(updatedOrder);
+  await publishOrderUpdateToParticipants(updatedOrder);
+  notifyCustomerByEmail(updatedOrder, 'Your HostelMania order was cancelled', 'Your order was cancelled and any reserved reward points were restored.');
+  return res.json(updatedOrder);
 }));
 
 app.use('/api/admin', requireUser, requireAdmin);
 
 app.get('/api/admin/dashboard', asyncRoute(async (req, res) => {
-  const [restaurants, dishes, users, owners, orders, completed, pendingVerification, openReports] = await Promise.all([
-    Restaurant.countDocuments(), Dish.countDocuments(), User.countDocuments({ role: { $in: studentRoles } }),
-    User.countDocuments({ role: 'restaurant_owner' }),
-    Order.countDocuments(), Order.aggregate([{ $match: { status: 'closed' } }, { $group: { _id: null, revenue: { $sum: '$total' } } }]),
-    Restaurant.countDocuments({ owner: { $ne: null }, verificationStatus: 'pending' }),
-    ReviewReport.countDocuments({ status: 'open' })
-  ]);
-  res.json({ restaurants, dishes, customers: users, owners, orders, revenue: completed[0]?.revenue || 0, pendingVerification, openReports });
+  const { data, error } = await getSupabaseAdmin().rpc('get_admin_dashboard_stats');
+  if (error) throw error;
+  res.json({
+    restaurants: Number(data.restaurants),
+    dishes: Number(data.dishes),
+    customers: Number(data.customers),
+    owners: Number(data.owners),
+    orders: Number(data.orders),
+    revenue: Number(data.revenue),
+    pendingVerification: Number(data.pendingVerification),
+    openReports: Number(data.openReports)
+  });
 }));
 
 app.get('/api/admin/settings/referrals', asyncRoute(async (req, res) => {
-  const setting = await PlatformSetting.findOne({ key: 'referralRewardPoints' }).select('value').lean();
-  res.json({ rewardPoints: Number(setting?.value || 0) });
+  const { data, error } = await getSupabaseAdmin()
+    .from('platform_settings')
+    .select('value')
+    .eq('key', 'referralRewardPoints')
+    .maybeSingle();
+  if (error) throw error;
+  res.json({ rewardPoints: Number(data?.value || 0) });
 }));
 
 app.put('/api/admin/settings/referrals', asyncRoute(async (req, res) => {
@@ -1261,24 +2224,31 @@ app.put('/api/admin/settings/referrals', asyncRoute(async (req, res) => {
   if (!Number.isInteger(rewardPoints) || rewardPoints < 0 || rewardPoints > 10000) {
     return res.status(400).json({ message: 'Referral reward must be a whole number from 0 to 10,000 points.' });
   }
-  const setting = await PlatformSetting.findOneAndUpdate(
-    { key: 'referralRewardPoints' },
-    { $set: { value: rewardPoints } },
-    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
-  );
-  res.json({ rewardPoints: setting.value });
+  const { data, error } = await getSupabaseAdmin()
+    .from('platform_settings')
+    .upsert({ key: 'referralRewardPoints', value: rewardPoints }, { onConflict: 'key' })
+    .select('value')
+    .single();
+  if (error) throw error;
+  res.json({ rewardPoints: Number(data.value) });
 }));
 
 app.get('/api/admin/users', asyncRoute(async (req, res) => {
-  res.json(await User.find({ role: { $in: [...studentRoles, 'restaurant_owner'] } }).select('-passwordHash').sort({ createdAt: -1 }).lean());
+  const { data, error } = await getSupabaseAdmin()
+    .from('users')
+    .select('*')
+    .in('role', [...studentRoles, 'restaurant_owner'])
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  res.json(data.map(mapProfile));
 }));
 
 app.patch('/api/admin/users/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid user id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid user id.' });
   const updates = {};
-  if (typeof req.body.isActive === 'boolean') updates.isActive = req.body.isActive;
+  if (typeof req.body.isActive === 'boolean') updates.is_active = req.body.isActive;
   for (const field of ['firstName', 'lastName', 'phone', 'address']) {
-    if (typeof req.body[field] === 'string') updates[field] = cleanString(req.body[field]);
+    if (typeof req.body[field] === 'string') updates[field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)] = cleanString(req.body[field]);
   }
   if (typeof req.body.email === 'string') {
     const email = cleanString(req.body.email).toLowerCase();
@@ -1286,155 +2256,369 @@ app.patch('/api/admin/users/:id', asyncRoute(async (req, res) => {
     updates.email = email;
   }
   if (!Object.keys(updates).length) return res.status(400).json({ message: 'Provide account details to update.' });
-  const user = await User.findOneAndUpdate(
-    { _id: req.params.id, role: { $in: [...studentRoles, 'restaurant_owner'] } },
-    { $set: updates },
-    { new: true, runValidators: true }
-  );
+  const client = getSupabaseAdmin();
+  const { data: current, error: currentError } = await client
+    .from('users')
+    .select('*')
+    .eq('id', req.params.id)
+    .in('role', [...studentRoles, 'restaurant_owner'])
+    .maybeSingle();
+  if (currentError) throw currentError;
+  if (!current) return res.status(404).json({ message: 'Account not found.' });
+  if (updates.email && updates.email !== current.email) {
+    const { error: authError } = await client.auth.admin.updateUserById(current.id, {
+      email: updates.email,
+      email_confirm: true
+    });
+    if (authError) throw authError;
+  }
+  const { data: user, error } = await client
+    .from('users')
+    .update(updates)
+    .eq('id', req.params.id)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
   if (!user) return res.status(404).json({ message: 'Account not found.' });
-  res.json(publicUser(user));
+  res.json(publicUser(profileFromRow(user)));
 }));
 
 app.delete('/api/admin/users/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid user id.' });
-  const user = await User.findOneAndDelete({ _id: req.params.id, role: { $in: studentRoles } });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid user id.' });
+  const client = getSupabaseAdmin();
+  const { data: user, error: userError } = await client
+    .from('users')
+    .select('id')
+    .eq('id', req.params.id)
+    .in('role', studentRoles)
+    .maybeSingle();
+  if (userError) throw userError;
   if (!user) return res.status(404).json({ message: 'Student account not found.' });
+  const { count, error: orderError } = await client
+    .from('orders')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', user.id);
+  if (orderError) throw orderError;
+  if (count) return res.status(409).json({ message: 'This account has order history and cannot be deleted.' });
+  const { error } = await client.auth.admin.deleteUser(user.id);
+  if (error) throw error;
   res.status(204).end();
 }));
 
-app.get('/api/admin/categories', asyncRoute(async (req, res) => res.json(await Category.find().sort({ name: 1 }).lean())));
+app.get('/api/admin/categories', asyncRoute(async (req, res) => {
+  const { data, error } = await getSupabaseAdmin().from('categories').select('*').order('name', { ascending: true });
+  if (error) throw error;
+  res.json(data.map(mapCategory));
+}));
 app.post('/api/admin/categories', asyncRoute(async (req, res) => {
   const name = cleanString(req.body.name);
   if (!name) return res.status(400).json({ message: 'Category name is required.' });
-  res.status(201).json(await Category.create({ name }));
+  const { data, error } = await getSupabaseAdmin().from('categories').insert({ name }).select('*').single();
+  if (error) throw error;
+  res.status(201).json(mapCategory(data));
 }));
 app.patch('/api/admin/categories/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid category id.' });
-  const category = await Category.findByIdAndUpdate(req.params.id, { name: cleanString(req.body.name) }, { new: true, runValidators: true });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid category id.' });
+  const { data: category, error } = await getSupabaseAdmin()
+    .from('categories')
+    .update({ name: cleanString(req.body.name) })
+    .eq('id', req.params.id)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
   if (!category) return res.status(404).json({ message: 'Category not found.' });
-  res.json(category);
+  res.json(mapCategory(category));
 }));
 app.delete('/api/admin/categories/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid category id.' });
-  if (await Restaurant.exists({ category: req.params.id })) return res.status(409).json({ message: 'Move or delete its restaurants before removing this category.' });
-  const category = await Category.findByIdAndDelete(req.params.id);
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid category id.' });
+  const { data: used, error: usageError } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('id')
+    .eq('category_id', req.params.id)
+    .limit(1)
+    .maybeSingle();
+  if (usageError) throw usageError;
+  if (used) return res.status(409).json({ message: 'Move or delete its restaurants before removing this category.' });
+  const { data: category, error } = await getSupabaseAdmin()
+    .from('categories')
+    .delete()
+    .eq('id', req.params.id)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
   if (!category) return res.status(404).json({ message: 'Category not found.' });
   res.status(204).end();
 }));
 
-app.get('/api/admin/restaurants', asyncRoute(async (req, res) => res.json(await Restaurant.find().populate('category', 'name').populate('owner', 'firstName lastName email').sort({ name: 1 }).lean())));
+app.get('/api/admin/restaurants', asyncRoute(async (req, res) => {
+  const { data: restaurants, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .select('*,category:categories(*),owner:users(id,first_name,last_name,email)')
+    .order('name', { ascending: true });
+  if (error) throw error;
+  res.json(restaurants.map(restaurant => mapRestaurant(
+    restaurant,
+    restaurant.category ? mapCategory(restaurant.category) : null
+  )));
+}));
 app.patch('/api/admin/restaurants/:id/verification', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   const status = req.body.status;
   if (!['approved', 'rejected', 'pending'].includes(status)) return res.status(400).json({ message: 'Choose a valid verification status.' });
-  const restaurant = await Restaurant.findOneAndUpdate(
-    { _id: req.params.id, owner: { $ne: null } },
-    { $set: { verificationStatus: status, verificationNote: cleanString(req.body.note), ...(status === 'rejected' ? { isPublished: false } : {}) } },
-    { new: true, runValidators: true }
-  ).populate('owner', 'firstName lastName email');
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .update({
+      verification_status: status,
+      verification_note: cleanString(req.body.note),
+      ...(status === 'rejected' ? { is_published: false } : {})
+    })
+    .eq('id', req.params.id)
+    .not('owner_id', 'is', null)
+    .select('*,owner:users(id,first_name,last_name,email)')
+    .maybeSingle();
+  if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Owner-managed restaurant not found.' });
-  res.json(restaurant);
+  res.json(mapRestaurant(restaurant));
 }));
 
 app.get('/api/admin/review-reports', asyncRoute(async (req, res) => {
-  res.json(await ReviewReport.find().sort({ createdAt: -1 })
-    .populate('review', 'rating comment restaurant')
-    .populate('reporter', 'firstName lastName email')
-    .lean());
+  const { data: reports, error } = await getSupabaseAdmin()
+    .from('review_reports')
+    .select('*,review:reviews(id,rating,comment,restaurant_id),reporter:users(id,first_name,last_name,email)')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  res.json(reports.map(report => ({
+    _id: report.id,
+    id: report.id,
+    review: report.review ? {
+      _id: report.review.id,
+      id: report.review.id,
+      rating: report.review.rating,
+      comment: report.review.comment,
+      restaurant: report.review.restaurant_id
+    } : report.review_id,
+    reporter: report.reporter ? {
+      _id: report.reporter.id,
+      id: report.reporter.id,
+      firstName: report.reporter.first_name,
+      lastName: report.reporter.last_name,
+      email: report.reporter.email
+    } : report.reporter_id,
+    reason: report.reason,
+    status: report.status,
+    adminNote: report.admin_note,
+    createdAt: report.created_at,
+    updatedAt: report.updated_at
+  })));
 }));
 
 app.patch('/api/admin/review-reports/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid report id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid report id.' });
   const status = req.body.status;
   if (!['resolved', 'dismissed'].includes(status)) return res.status(400).json({ message: 'Choose resolved or dismissed.' });
-  const report = await ReviewReport.findByIdAndUpdate(
-    req.params.id,
-    { $set: { status, adminNote: cleanString(req.body.adminNote) } },
-    { new: true, runValidators: true }
-  );
+  const { data: report, error } = await getSupabaseAdmin()
+    .from('review_reports')
+    .update({ status, admin_note: cleanString(req.body.adminNote) })
+    .eq('id', req.params.id)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
   if (!report) return res.status(404).json({ message: 'Review report not found.' });
-  res.json(report);
+  res.json({
+    _id: report.id,
+    id: report.id,
+    review: report.review_id,
+    reporter: report.reporter_id,
+    reason: report.reason,
+    status: report.status,
+    adminNote: report.admin_note,
+    createdAt: report.created_at,
+    updatedAt: report.updated_at
+  });
 }));
 app.post('/api/admin/restaurants', asyncRoute(async (req, res) => {
   const body = req.body;
-  if (!cleanString(body.name) || !validId(body.category) || !cleanString(body.address)) return res.status(400).json({ message: 'Restaurant name, category, and address are required.' });
-  res.status(201).json(await Restaurant.create({
-    category: body.category, name: cleanString(body.name), email: cleanString(body.email),
+  if (!cleanString(body.name) || !validUuid(body.category) || !cleanString(body.address)) return res.status(400).json({ message: 'Restaurant name, category, and address are required.' });
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .insert({
+    category_id: body.category, name: cleanString(body.name), email: cleanString(body.email),
     phone: cleanString(body.phone), website: cleanString(body.website),
-    openingHours: cleanString(body.openingHours), closingHours: cleanString(body.closingHours),
-    openingDays: cleanString(body.openingDays), address: cleanString(body.address),
-    serviceAreas: parseServiceAreas(body.serviceAreas), pickupPoints: parseServiceAreas(body.pickupPoints),
-    minimumOrder: Number(body.minimumOrder || 0), deliveryFee: Number(body.deliveryFee || 0),
-    preparationMinutes: Number(body.preparationMinutes || 30), image: cleanString(body.image),
-    isActive: body.isActive !== false, isPublished: body.isPublished !== false
-  }));
+    opening_hours: cleanString(body.openingHours), closing_hours: cleanString(body.closingHours),
+    opening_days: cleanString(body.openingDays), address: cleanString(body.address),
+    service_areas: parseServiceAreas(body.serviceAreas), pickup_points: parseServiceAreas(body.pickupPoints),
+    minimum_order: Number(body.minimumOrder || 0), delivery_fee: Number(body.deliveryFee || 0),
+    preparation_minutes: Number(body.preparationMinutes || 30), image: cleanString(body.image),
+    is_active: body.isActive !== false, is_published: body.isPublished !== false
+    })
+    .select('*,category:categories(*)')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapRestaurant(restaurant, restaurant.category ? mapCategory(restaurant.category) : null));
 }));
 app.patch('/api/admin/restaurants/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   const body = req.body;
-  const restaurant = await Restaurant.findByIdAndUpdate(req.params.id, {
-    category: body.category, name: cleanString(body.name), email: cleanString(body.email),
+  if (body.category !== undefined && !validUuid(body.category)) return res.status(400).json({ message: 'Choose a valid category.' });
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .update({
+    ...(body.category !== undefined ? { category_id: body.category } : {}),
+    name: cleanString(body.name), email: cleanString(body.email),
     phone: cleanString(body.phone), website: cleanString(body.website),
-    openingHours: cleanString(body.openingHours), closingHours: cleanString(body.closingHours),
-    openingDays: cleanString(body.openingDays), address: cleanString(body.address),
-    serviceAreas: parseServiceAreas(body.serviceAreas), pickupPoints: parseServiceAreas(body.pickupPoints),
-    minimumOrder: Number(body.minimumOrder || 0), deliveryFee: Number(body.deliveryFee || 0),
-    preparationMinutes: Number(body.preparationMinutes || 30), image: cleanString(body.image),
-    ...(typeof body.isAcceptingOrders === 'boolean' ? { isAcceptingOrders: body.isAcceptingOrders } : {}),
-    ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
-    ...(typeof body.isPublished === 'boolean' ? { isPublished: body.isPublished } : {})
-  }, { new: true, runValidators: true }).populate('category', 'name');
+    opening_hours: cleanString(body.openingHours), closing_hours: cleanString(body.closingHours),
+    opening_days: cleanString(body.openingDays), address: cleanString(body.address),
+    service_areas: parseServiceAreas(body.serviceAreas), pickup_points: parseServiceAreas(body.pickupPoints),
+    minimum_order: Number(body.minimumOrder || 0), delivery_fee: Number(body.deliveryFee || 0),
+    preparation_minutes: Number(body.preparationMinutes || 30), image: cleanString(body.image),
+    ...(typeof body.isAcceptingOrders === 'boolean' ? { is_accepting_orders: body.isAcceptingOrders } : {}),
+    ...(typeof body.isActive === 'boolean' ? { is_active: body.isActive } : {}),
+    ...(typeof body.isPublished === 'boolean' ? { is_published: body.isPublished } : {})
+    })
+    .eq('id', req.params.id)
+    .select('*,category:categories(*)')
+    .maybeSingle();
+  if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
-  res.json(restaurant);
+  res.json(mapRestaurant(restaurant, restaurant.category ? mapCategory(restaurant.category) : null));
 }));
 app.delete('/api/admin/restaurants/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  if (await Dish.exists({ restaurant: req.params.id })) return res.status(409).json({ message: 'Delete this restaurant’s menu items before removing the restaurant.' });
-  const restaurant = await Restaurant.findByIdAndDelete(req.params.id);
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
+  const { data: dish, error: dishError } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('id')
+    .eq('restaurant_id', req.params.id)
+    .limit(1)
+    .maybeSingle();
+  if (dishError) throw dishError;
+  if (dish) return res.status(409).json({ message: 'Delete this restaurant’s menu items before removing the restaurant.' });
+  const { data: restaurant, error } = await getSupabaseAdmin()
+    .from('restaurants')
+    .delete()
+    .eq('id', req.params.id)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Restaurant not found.' });
   res.status(204).end();
 }));
 
-app.get('/api/admin/dishes', asyncRoute(async (req, res) => res.json(await Dish.find().populate('restaurant', 'name').sort({ name: 1 }).lean())));
+app.get('/api/admin/dishes', asyncRoute(async (req, res) => {
+  const { data: dishes, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .select('*,restaurant:restaurants(id,name)')
+    .order('name', { ascending: true });
+  if (error) throw error;
+  res.json(dishes.map(dish => mapDish(dish, dish.restaurant ? {
+    _id: dish.restaurant.id,
+    id: dish.restaurant.id,
+    name: dish.restaurant.name
+  } : dish.restaurant_id)));
+}));
 app.post('/api/admin/dishes', asyncRoute(async (req, res) => {
   const body = req.body;
   const price = Number(body.price);
-  if (!cleanString(body.name) || !validId(body.restaurant) || !Number.isFinite(price) || price < 0) return res.status(400).json({ message: 'Dish name, restaurant, and a valid price are required.' });
-  res.status(201).json(await Dish.create({
-    restaurant: body.restaurant, name: cleanString(body.name), description: cleanString(body.description),
-    ingredients: parseServiceAreas(body.ingredients), allergens: parseServiceAreas(body.allergens),
-    dietaryTags: parseServiceAreas(body.dietaryTags), spiceLevel: body.spiceLevel || 'none',
-    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
-    price, image: cleanString(body.image)
-  }));
+  if (!cleanString(body.name) || !validUuid(body.restaurant) || !Number.isFinite(price) || price < 0) return res.status(400).json({ message: 'Dish name, restaurant, and a valid price are required.' });
+  const { data: dish, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .insert({
+      restaurant_id: body.restaurant,
+      name: cleanString(body.name),
+      description: cleanString(body.description),
+      ingredients: parseServiceAreas(body.ingredients),
+      allergens: parseServiceAreas(body.allergens),
+      dietary_tags: parseServiceAreas(body.dietaryTags),
+      spice_level: body.spiceLevel || 'none',
+      modifier_groups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
+      price,
+      image: cleanString(body.image)
+    })
+    .select('*,restaurant:restaurants(id,name)')
+    .single();
+  if (error) throw error;
+  res.status(201).json(mapDish(dish, dish.restaurant ? {
+    _id: dish.restaurant.id,
+    id: dish.restaurant.id,
+    name: dish.restaurant.name
+  } : dish.restaurant_id));
 }));
 app.patch('/api/admin/dishes/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
   const body = req.body;
-  const dish = await Dish.findByIdAndUpdate(req.params.id, {
-    restaurant: body.restaurant, name: cleanString(body.name), description: cleanString(body.description),
-    ingredients: parseServiceAreas(body.ingredients), allergens: parseServiceAreas(body.allergens),
-    dietaryTags: parseServiceAreas(body.dietaryTags), spiceLevel: body.spiceLevel || 'none',
-    modifierGroups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [],
-    price: Number(body.price), image: cleanString(body.image), isAvailable: body.isAvailable !== false
-  }, { new: true, runValidators: true }).populate('restaurant', 'name');
+  if (body.restaurant !== undefined && !validUuid(body.restaurant)) return res.status(400).json({ message: 'Choose a valid restaurant.' });
+  const price = Number(body.price);
+  if (body.price !== undefined && (!Number.isFinite(price) || price < 0)) return res.status(400).json({ message: 'Enter a valid dish price.' });
+  const { data: dish, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .update({
+      ...(body.restaurant !== undefined ? { restaurant_id: body.restaurant } : {}),
+      ...(body.name !== undefined ? { name: cleanString(body.name) } : {}),
+      ...(body.description !== undefined ? { description: cleanString(body.description) } : {}),
+      ...(body.ingredients !== undefined ? { ingredients: parseServiceAreas(body.ingredients) } : {}),
+      ...(body.allergens !== undefined ? { allergens: parseServiceAreas(body.allergens) } : {}),
+      ...(body.dietaryTags !== undefined ? { dietary_tags: parseServiceAreas(body.dietaryTags) } : {}),
+      ...(body.spiceLevel !== undefined ? { spice_level: body.spiceLevel } : {}),
+      ...(body.modifierGroups !== undefined ? { modifier_groups: Array.isArray(body.modifierGroups) ? body.modifierGroups : [] } : {}),
+      ...(body.price !== undefined ? { price } : {}),
+      ...(body.image !== undefined ? { image: cleanString(body.image) } : {}),
+      ...(typeof body.isAvailable === 'boolean' ? { is_available: body.isAvailable } : {})
+    })
+    .eq('id', req.params.id)
+    .select('*,restaurant:restaurants(id,name)')
+    .maybeSingle();
+  if (error) throw error;
   if (!dish) return res.status(404).json({ message: 'Dish not found.' });
-  res.json(dish);
+  res.json(mapDish(dish, dish.restaurant ? {
+    _id: dish.restaurant.id,
+    id: dish.restaurant.id,
+    name: dish.restaurant.name
+  } : dish.restaurant_id));
 }));
 app.delete('/api/admin/dishes/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
-  const dish = await Dish.findByIdAndDelete(req.params.id);
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid dish id.' });
+  const { data: dish, error } = await getSupabaseAdmin()
+    .from('dishes')
+    .delete()
+    .eq('id', req.params.id)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
   if (!dish) return res.status(404).json({ message: 'Dish not found.' });
   res.status(204).end();
 }));
 
-app.get('/api/admin/orders', asyncRoute(async (req, res) => res.json(await Order.find().sort({ createdAt: -1 }).populate('user', 'username firstName lastName email phone address').populate('restaurant', 'name').lean())));
+app.get('/api/admin/orders', asyncRoute(async (req, res) => {
+  const { data: orders, error } = await getSupabaseAdmin()
+    .from('orders')
+    .select('*,user:users!orders_user_id_fkey(id,username,first_name,last_name,email,phone,address),restaurant:restaurants(id,name)')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  res.json(orders.map(order => mapOrder(order, {
+    user: order.user ? {
+      _id: order.user.id,
+      id: order.user.id,
+      username: order.user.username,
+      firstName: order.user.first_name,
+      lastName: order.user.last_name,
+      email: order.user.email,
+      phone: order.user.phone,
+      address: order.user.address
+    } : order.user_id,
+    restaurant: order.restaurant ? {
+      _id: order.restaurant.id,
+      id: order.restaurant.id,
+      name: order.restaurant.name
+    } : order.restaurant_id
+  })));
+}));
 app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
   const status = req.body.status;
   if (!Object.hasOwn(orderTransitions, status)) return res.status(400).json({ message: 'Choose a valid order status.' });
-  const order = await Order.findById(req.params.id);
-  if (!order) return res.status(404).json({ message: 'Order not found.' });
+  const { data: row, error: readError } = await getSupabaseAdmin().from('orders').select('*').eq('id', req.params.id).maybeSingle();
+  if (readError) throw readError;
+  if (!row) return res.status(404).json({ message: 'Order not found.' });
+  const order = mapOrder(row);
   if (['out for delivery', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be dispatched or delivered until the payment is verified.' });
   }
@@ -1445,19 +2629,28 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (previousStatus !== status && !orderTransitions[previousStatus]?.includes(status)) {
     return res.status(409).json({ message: 'That order status transition is not allowed.' });
   }
-  order.status = status;
-  if (status === 'rejected' && order.payment.status === 'pending') order.payment.status = 'cancelled';
-  if (previousStatus !== status) order.statusHistory.push({ status, note: cleanString(req.body.note) });
-  await order.save();
+  const statusHistory = order.statusHistory || [];
+  if (previousStatus !== status) statusHistory.push({ status, note: cleanString(req.body.note), changedAt: new Date().toISOString() });
+  const paymentStatus = status === 'rejected' && order.payment.status === 'pending' ? 'cancelled' : order.payment.status;
+  const { data: updatedRow, error: updateError } = await getSupabaseAdmin()
+    .from('orders')
+    .update({ status, payment_status: paymentStatus, status_history: statusHistory })
+    .eq('id', order.id)
+    .eq('status', previousStatus)
+    .select('*')
+    .maybeSingle();
+  if (updateError) throw updateError;
+  if (!updatedRow) return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
+  const updatedOrder = mapOrder(updatedRow);
   if (status === 'closed') {
-    await awardLoyaltyPoints(order);
-    await awardReferralReward(order);
+    await awardLoyaltyPoints(updatedOrder);
+    await awardReferralReward(updatedOrder);
   }
   if (status === 'rejected') {
-    await refundRedeemedPoints(order);
-    await releasePromotionRedemption(order);
+    await refundRedeemedPoints(updatedOrder);
+    await releasePromotionRedemption(updatedOrder);
   }
-  await publishOrderUpdateToParticipants(order);
+  await publishOrderUpdateToParticipants(updatedOrder);
   if (previousStatus !== status) {
     const message = {
       'in process': 'The restaurant accepted your order and is preparing it.',
@@ -1465,17 +2658,36 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
       closed: 'Your order has been delivered.',
       rejected: 'Your order was cancelled.'
     }[status] || 'Your order status was updated.';
-    notifyCustomerByEmail(order, 'Your HostelMania order status changed', message);
+    notifyCustomerByEmail(updatedOrder, 'Your HostelMania order status changed', message);
   }
-  return res.json(order);
+  return res.json(updatedOrder);
 }));
 app.delete('/api/admin/orders/:id', asyncRoute(async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
-  const order = await Order.findById(req.params.id);
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const { data: order, error: orderError } = await getSupabaseAdmin()
+    .from('orders')
+    .select('id,payment_method')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (orderError) throw orderError;
   if (!order) return res.status(404).json({ message: 'Order not found.' });
-  if (order.payment.method === 'sslcommerz') return res.status(409).json({ message: 'Keep online-payment orders for provider reconciliation and refund tracking.' });
-  if (await Review.exists({ order: order._id })) return res.status(409).json({ message: 'This order has a customer review and cannot be deleted.' });
-  await order.deleteOne();
+  if (order.payment_method === 'sslcommerz') return res.status(409).json({ message: 'Keep online-payment orders for provider reconciliation and refund tracking.' });
+  const { data: review, error: reviewError } = await getSupabaseAdmin()
+    .from('reviews')
+    .select('id')
+    .eq('order_id', req.params.id)
+    .limit(1)
+    .maybeSingle();
+  if (reviewError) throw reviewError;
+  if (review) return res.status(409).json({ message: 'This order has a customer review and cannot be deleted.' });
+  const { data: deleted, error } = await getSupabaseAdmin()
+    .from('orders')
+    .delete()
+    .eq('id', req.params.id)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
+  if (!deleted) return res.status(404).json({ message: 'Order not found.' });
   res.status(204).end();
 }));
 
@@ -1483,9 +2695,7 @@ app.use((req, res) => res.status(404).json({ message: 'API route not found.' }))
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof PaymentGatewayError) return res.status(error.status).json({ message: error.message });
-  if (error.code === 11000) return res.status(409).json({ message: 'A record with that unique value already exists.' });
-  if (error.name === 'VersionError') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
-  if (error.name === 'ValidationError' || error.name === 'CastError') return res.status(400).json({ message: error.message });
+  if (error.code === '23505') return res.status(409).json({ message: 'A record with that unique value already exists.' });
   console.error(error);
   return res.status(500).json({ message: 'An unexpected server error occurred.' });
 });

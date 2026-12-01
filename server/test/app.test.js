@@ -3,11 +3,13 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 process.env.CLIENT_URL = 'http://localhost:5173';
-process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters';
 process.env.SSLCOMMERZ_MODE = 'sandbox';
 process.env.SSLCOMMERZ_STORE_ID = '';
 process.env.SSLCOMMERZ_STORE_PASSWORD = '';
 process.env.PUBLIC_API_URL = '';
+process.env.SUPABASE_URL = '';
+process.env.SUPABASE_PUBLISHABLE_KEY = 'test-publishable-key';
+process.env.SUPABASE_SECRET_KEY = '';
 const { default: app } = await import('../src/app.js');
 const { setSessionCookies } = await import('../src/auth.js');
 
@@ -47,6 +49,29 @@ test('payment availability reports configuration without exposing credentials', 
     assert.equal(data.onlineCheckoutEnabled, false);
     assert.equal(typeof data.reason, 'string');
     assert.equal(Object.prototype.hasOwnProperty.call(data, 'storePassword'), false);
+  });
+});
+
+test('auth configuration exposes only the public Supabase settings', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/auth/config`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      url: process.env.SUPABASE_URL,
+      publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY
+    });
+  });
+});
+
+test('password reset rejects invalid email before contacting Supabase Auth', async () => {
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/auth/password-reset`, {
+      method: 'POST',
+      headers: { Origin: process.env.CLIENT_URL, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'not-an-email' })
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { message: 'Enter the email address for your account.' });
   });
 });
 
@@ -107,6 +132,28 @@ test('owner workspace requires a signed-in account', async () => {
     const response = await fetch(`${baseUrl}/api/owner/restaurants`);
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { message: 'Please sign in to continue.' });
+  });
+});
+
+test('cart endpoints require a signed-in student account', async () => {
+  await withServer(async baseUrl => {
+    const requests = [
+      { method: 'GET', path: '/api/cart' },
+      { method: 'PUT', path: '/api/cart', body: JSON.stringify({ items: [] }) },
+      { method: 'DELETE', path: '/api/cart' }
+    ];
+    for (const request of requests) {
+      const response = await fetch(`${baseUrl}${request.path}`, {
+        method: request.method,
+        headers: {
+          Origin: process.env.CLIENT_URL,
+          ...(request.body ? { 'Content-Type': 'application/json' } : {})
+        },
+        body: request.body
+      });
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { message: 'Please sign in to continue.' });
+    }
   });
 });
 

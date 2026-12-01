@@ -20,7 +20,20 @@ export async function api(path, options = {}) {
     throw error;
   }
   if (response.status === 204) return null;
-  const data = await response.json().catch(() => ({}));
+  const contentType = response.headers.get('content-type') || '';
+  let data;
+  if (contentType.toLowerCase().includes('application/json')) {
+    try {
+      data = await response.json();
+    } catch {
+      data = undefined;
+    }
+  }
+  if (data === undefined) {
+    const preview = canUseCatalogPreview ? legacyCatalogResponse(path) : undefined;
+    if (preview !== undefined) return preview;
+    throw new Error('The server returned an invalid response. Please try again shortly.');
+  }
   if (!response.ok) {
     if (canUseCatalogPreview && (response.status === 503 || isLegacyRestaurantPath(path))) {
       const preview = legacyCatalogResponse(path);

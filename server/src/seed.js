@@ -1,53 +1,130 @@
 import './config.js';
-import bcrypt from 'bcryptjs';
-import { Category, Dish, Restaurant, User } from './models.js';
+import { getSupabaseAdmin } from '../supabase.js';
 import { connectDatabase, disconnectDatabase } from './database.js';
 import { categories, dishes, restaurants } from '../../shared/catalog.js';
 
-if (!process.env.ADMIN_USERNAME || !process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) {
-  throw new Error('Set ADMIN_USERNAME, ADMIN_EMAIL, and ADMIN_PASSWORD before seeding.');
-}
-if (process.env.ADMIN_PASSWORD.length < 12) throw new Error('ADMIN_PASSWORD must be at least 12 characters.');
+const pageSize = 1000;
 
-try {
-  await connectDatabase();
-  const categoryDocs = new Map();
+async function findAuthUserByEmail(client, email) {
+  for (let page = 1; ; page += 1) {
+    const { data, error } = await client.auth.admin.listUsers({ page, perPage: pageSize });
+    if (error) throw error;
+    const user = data.users.find(item => item.email?.toLowerCase() === email);
+    if (user) return user;
+    if (data.users.length < pageSize) return null;
+  }
+}
+
+async function upsertBy(client, table, keys, values) {
+  let lookup = client.from(table).select('id').limit(1);
+  for (const [key, value] of Object.entries(keys)) lookup = lookup.eq(key, value);
+  const { data: existing, error: lookupError } = await lookup.maybeSingle();
+  if (lookupError) throw lookupError;
+
+  const result = existing
+    ? await client.from(table).update(values).eq('id', existing.id).select('*').single()
+    : await client.from(table).insert(values).select('*').single();
+  if (result.error) throw result.error;
+  return result.data;
+}
+
+async function seedCatalog(client) {
+  const categoryIds = new Map();
   for (const name of categories) {
-    categoryDocs.set(name, await Category.findOneAndUpdate({ name }, { name }, { upsert: true, new: true, setDefaultsOnInsert: true }));
+    const category = await upsertBy(client, 'categories', { name }, { name });
+    categoryIds.set(name, category.id);
   }
-  const restaurantDocs = new Map();
+
+  const restaurantIds = new Map();
   for (const item of restaurants) {
-    const { category, ...data } = item;
-    restaurantDocs.set(item.name, await Restaurant.findOneAndUpdate(
-      { name: item.name },
-      { ...data, category: categoryDocs.get(category).id },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    ));
+    const values = {
+      category_id: categoryIds.get(item.category),
+      name: item.name,
+      email: item.email,
+      phone: item.phone,
+      website: item.website,
+      opening_hours: item.openingHours,
+      closing_hours: item.closingHours,
+      opening_days: item.openingDays,
+      address: item.address,
+      image: item.image,
+      is_active: true,
+      is_published: true,
+      is_accepting_orders: true,
+      verification_status: 'approved'
+    };
+    const restaurant = await upsertBy(client, 'restaurants', { name: item.name }, values);
+    restaurantIds.set(item.name, restaurant.id);
   }
+
   for (const [restaurantName, name, description, price, image] of dishes) {
-    await Dish.findOneAndUpdate(
-      { restaurant: restaurantDocs.get(restaurantName).id, name },
-      { restaurant: restaurantDocs.get(restaurantName).id, name, description, price, image: `/dish-images/${image}` },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-  }
-  const username = process.env.ADMIN_USERNAME.trim();
-  const email = process.env.ADMIN_EMAIL.trim().toLowerCase();
-  const existingAdmin = await User.findOne({ role: 'admin' });
-  const passwordHash = await bcrypt.hash(process.env.ADMIN_PASSWORD, 12);
-  if (existingAdmin) {
-    existingAdmin.username = username;
-    existingAdmin.email = email;
-    existingAdmin.passwordHash = passwordHash;
-    existingAdmin.isActive = true;
-    await existingAdmin.save();
-  } else {
-    await User.create({
-      username, firstName: 'HostelMania', lastName: 'Admin', email, phone: '0000000000',
-      passwordHash, role: 'admin'
+    const restaurantId = restaurantIds.get(restaurantName);
+    await upsertBy(client, 'dishes', { restaurant_id: restaurantId, name }, {
+      restaurant_id: restaurantId,
+      name,
+      description,
+      price,
+      image: `/dish-images/${image}`,
+      is_available: true
     });
   }
-  console.log('Seed complete: sample catalog loaded and administrator credentials applied.');
+}
+
+async function configureAdmin(client) {
+  const username = process.env.ADMIN_USERNAME?.trim().toLowerCase();
+  const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD;
+  if (!username || !/^[a-z0-9_]{3,30}$/.test(username) || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Set a valid ADMIN_USERNAME and ADMIN_EMAIL in the backend environment.');
+  }
+  if (typeof password !== 'string' || password.length < 12) {
+    throw new Error('Set an ADMIN_PASSWORD of at least 12 characters in the backend environment.');
+  }
+
+  const authUser = await findAuthUserByEmail(client, email);
+  let userId = authUser?.id;
+  if (userId) {
+    const { error } = await client.auth.admin.updateUserById(userId, {
+      password,
+      email_confirm: true
+    });
+    if (error) throw error;
+  } else {
+    const { data, error } = await client.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: {
+        username,
+        firstName: 'HostelMania',
+        lastName: 'Admin'
+      }
+    });
+    if (error) throw error;
+    userId = data.user?.id;
+    if (!userId) throw new Error('Supabase Auth did not return the administrator account.');
+  }
+
+  const { error } = await client.from('users').upsert({
+    id: userId,
+    username,
+    first_name: 'HostelMania',
+    last_name: 'Admin',
+    email,
+    phone: '',
+    address: '',
+    role: 'admin',
+    is_active: true
+  }, { onConflict: 'id' });
+  if (error) throw error;
+}
+
+try {
+  const client = getSupabaseAdmin();
+  await connectDatabase();
+  await seedCatalog(client);
+  await configureAdmin(client);
+  console.log('Supabase seed complete: legacy catalog loaded and administrator configured through Supabase Auth.');
 } finally {
   await disconnectDatabase();
 }

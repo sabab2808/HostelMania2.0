@@ -28,6 +28,8 @@ function App() {
         <Route path="/owner" element={<Protected role="restaurant_owner"><OwnerPage /></Protected>} />
         <Route path="/payment/result" element={<PaymentResultPage />} />
       </Route>
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/admin/login" element={<AdminLoginPage />} />
       <Route path="/admin" element={<AdminPage />} />
       <Route path="*" element={<NotFound />} />
@@ -116,7 +118,7 @@ function ErrorState({ error, retry }) {
 
 function CatalogPreviewNotice() {
   return <div className="catalog-preview-notice" role="status">
-    Showing the restaurant and menu catalog from the previous PHP site. Ordering will be available when the database reconnects.
+    Showing the starter restaurant and menu catalog. Ordering will be available when the database reconnects.
   </div>;
 }
 
@@ -449,7 +451,73 @@ function LoginPage() {
     finally { setBusy(false); }
   }
   return <AuthPage eyebrow="WELCOME BACK" title={<>Come on in.<br /><em>We've missed you.</em></>} subtitle="Sign in and get back to the good stuff." footer={<>New around here? <Link to="/register">Create an account <ArrowRight size={14} /></Link></>}>
-    <form className="auth-form" onSubmit={submit}><FormError error={error} /><label>Email or username<input autoComplete="username" value={values.identity} onChange={event => setValues({ ...values, identity: event.target.value })} required placeholder="you@example.com" /></label><label>Password<input type="password" autoComplete="current-password" value={values.password} onChange={event => setValues({ ...values, password: event.target.value })} required placeholder="Your password" /></label><button className="button button-primary button-full" disabled={busy}>{busy ? 'Signing you in…' : 'Sign in'} <ArrowRight size={17} /></button></form>
+    <form className="auth-form" onSubmit={submit}><FormError error={error} /><label>Email or username<input autoComplete="username" value={values.identity} onChange={event => setValues({ ...values, identity: event.target.value })} required placeholder="you@example.com" /></label><label>Password<input type="password" autoComplete="current-password" value={values.password} onChange={event => setValues({ ...values, password: event.target.value })} required placeholder="Your password" /></label><Link className="text-link" to="/forgot-password">Forgot your password?</Link><button className="button button-primary button-full" disabled={busy}>{busy ? 'Signing you in…' : 'Sign in'} <ArrowRight size={17} /></button></form>
+  </AuthPage>;
+}
+
+function ForgotPasswordPage() {
+  const [email, setEmail] = useState('');
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  async function submit(event) {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      await api('/auth/password-reset', { method: 'POST', body: JSON.stringify({ email }) });
+      setSent(true);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+  return <AuthPage eyebrow="ACCOUNT RECOVERY" title={<>Let's get you<br /><em>back in.</em></>} subtitle="We'll send a secure password reset link to your email." footer={<>Remembered it? <Link to="/login">Sign in <ArrowRight size={14} /></Link></>}>
+    {sent ? <div className="success-alert" role="status">If an account uses that email, a password reset link is on its way.</div> : <form className="auth-form" onSubmit={submit}><FormError error={error} /><label>Email address<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><button className="button button-primary button-full" disabled={busy}>{busy ? 'Sending link…' : 'Send reset link'} <ArrowRight size={17} /></button></form>}
+  </AuthPage>;
+}
+
+function ResetPasswordPage() {
+  const [authClient, setAuthClient] = useState(null);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [recoveryReady, setRecoveryReady] = useState(false);
+  const [updated, setUpdated] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let subscription;
+    api('/auth/config').then(async ({ url, publishableKey }) => {
+      if (!url || !publishableKey) throw new Error('Supabase Auth is not configured for password recovery.');
+      const { createClient } = await import('@supabase/supabase-js');
+      const client = createClient(url, publishableKey, {
+        auth: { autoRefreshToken: false, detectSessionInUrl: true, persistSession: false }
+      });
+      if (!active) return;
+      setAuthClient(client);
+      const authState = client.auth.onAuthStateChange((event, session) => {
+        if (session && ['PASSWORD_RECOVERY', 'SIGNED_IN'].includes(event)) setRecoveryReady(true);
+      });
+      subscription = authState.data.subscription;
+      client.auth.getSession().then(({ data }) => {
+        if (active && data.session) setRecoveryReady(true);
+        else if (active) setError('This password reset link is invalid or has expired. Request a new one.');
+      }).catch(err => { if (active) setError(err.message); });
+    }).catch(err => { if (active) setError(err.message); });
+    return () => { active = false; subscription?.unsubscribe(); };
+  }, []);
+  async function submit(event) {
+    event.preventDefault(); setError('');
+    if (!authClient || !recoveryReady) { setError('Open the password reset link from your email before choosing a new password.'); return; }
+    if (password !== confirmPassword) { setError('The passwords do not match.'); return; }
+    setBusy(true);
+    try {
+      const { error: updateError } = await authClient.auth.updateUser({ password });
+      if (updateError) throw updateError;
+      await authClient.auth.signOut();
+      setUpdated(true);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+  return <AuthPage eyebrow="CHOOSE A NEW PASSWORD" title={<>A fresh start<br /><em>is one step away.</em></>} subtitle="Choose a new password for your HostelMania account." footer={<>Need a new link? <Link to="/forgot-password">Request a reset <ArrowRight size={14} /></Link></>}>
+    {updated ? <div className="success-alert" role="status">Your password has been updated. <Link to="/login">Sign in</Link></div> : <form className="auth-form" onSubmit={submit}><FormError error={error} /><label>New password<input type="password" autoComplete="new-password" minLength="8" maxLength="128" value={password} onChange={event => setPassword(event.target.value)} required /></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength="8" maxLength="128" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} required /></label><button className="button button-primary button-full" disabled={busy || !recoveryReady}>{busy ? 'Updating password…' : 'Update password'} <ArrowRight size={17} /></button></form>}
   </AuthPage>;
 }
 

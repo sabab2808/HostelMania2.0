@@ -17,6 +17,6 @@
     "concurrently": "^9.1.2"
   },
   "dependencies": {
-    "mongodb": "^7.9.1"
+    "@supabase/server": "^1.10.0"
   }
 }
