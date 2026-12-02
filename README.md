@@ -19,7 +19,7 @@ Requirements: Node.js 20 or newer and a Supabase project.
 
 1. Copy `.env.example` to `.env` in the repository root (PowerShell: `Copy-Item .env.example .env`).
 2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` using the Supabase project API settings. Keep the secret key backend-only.
-3. Apply `supabase/migrations/20261201173000_hostelmania_schema.sql` to the project's database in the Supabase SQL Editor (or with the Supabase CLI).
+3. Apply `supabase/migrations/20261201173000_hostelmania_schema.sql` to the project's database. For an automated apply, add a scoped Supabase personal access token as `SUPABASE_ACCESS_TOKEN` in `server/.env` with `database_migrations_write` permission, then run `npm run db:migrate`. The token is only used by this one-off server-side migration command; keep it out of client variables and source control. Alternatively, run the migration in the Supabase SQL Editor.
 4. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and a strong `ADMIN_PASSWORD` in the backend environment. The seed command configures the administrator in Supabase Auth and assigns its profile the `admin` role.
 5. Install packages with `npm install`.
 6. Load the sample restaurant/menu catalog and configure the administrator with `npm run seed`.

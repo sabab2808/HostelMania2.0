@@ -11,10 +11,12 @@
     "build": "npm run build --workspace client",
     "start": "npm run start --workspace server",
     "seed": "npm run seed --workspace server",
+    "db:migrate": "npm run db:migrate --workspace server",
     "test": "npm run test --workspace server"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "supabase": "^3.4.0"
   },
   "dependencies": {
     "@supabase/server": "^1.10.0"

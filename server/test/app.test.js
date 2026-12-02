@@ -27,7 +27,12 @@ test('health endpoint reports a disconnected database as degraded', async () => 
   await withServer(async baseUrl => {
     const response = await fetch(`${baseUrl}/api/health`);
     assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { status: 'degraded', backend: 'ok', database: 'disconnected' });
+    assert.deepEqual(await response.json(), {
+      status: 'degraded',
+      backend: 'ok',
+      database: 'disconnected',
+      databaseIssue: 'configuration_missing'
+    });
   });
 });
 

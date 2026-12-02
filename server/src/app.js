@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { profileFromRow, publicUser, requireAdmin, requireCustomer, requireRestaurantOwner, requireUser, revokeSession, setSessionCookies } from './auth.js';
 import { publishOrderUpdate, streamOrderEvents } from './orderEvents.js';
 import { sendOrderEmail } from './notifications.js';
-import { checkDatabaseConnection, isDatabaseReady } from './database.js';
+import { checkDatabaseConnection, getLastDatabaseIssue, isDatabaseReady } from './database.js';
 import { createSslCommerzSession, getSslCommerzConfig, matchesSslCommerzPayment, PaymentGatewayError, validateSslCommerzPayment } from './sslcommerz.js';
 import { createSupabaseAuthClient, getSupabaseAdmin } from '../supabase.js';
 
@@ -275,7 +275,8 @@ app.get('/api/health', asyncRoute(async (req, res) => {
   return res.status(connected ? 200 : 503).json({
     status: connected ? 'ok' : 'degraded',
     backend: 'ok',
-    database: connected ? 'connected' : 'disconnected'
+    database: connected ? 'connected' : 'disconnected',
+    ...(!connected && getLastDatabaseIssue() ? { databaseIssue: getLastDatabaseIssue() } : {})
   });
 }));
 app.get('/api/payments/availability', (req, res, next) => {

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectDatabase, disconnectDatabase, isDatabaseReady, REQUIRED_TABLE_COLUMNS } from '../src/database.js';
+import { connectDatabase, databaseIssue, disconnectDatabase, isDatabaseReady, REQUIRED_TABLE_COLUMNS } from '../src/database.js';
+
+test('database issue diagnostics identify configuration problems without exposing details', () => {
+  assert.equal(databaseIssue({ code: 'PGRST205', message: "Could not find the table 'public.categories' in the schema cache" }), 'schema_not_ready');
+  assert.equal(databaseIssue({ code: '401', message: 'Invalid API key' }), 'credentials_rejected');
+  assert.equal(databaseIssue({ message: 'TypeError: fetch failed' }), 'database_unreachable');
+});
 
 function mockClient(errorTable = '') {
   const selected = [];
