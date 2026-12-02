@@ -24,7 +24,6 @@ export function profileFromRow(row) {
     phone: row.phone,
     address: row.address,
     role: row.role,
-    favoriteRestaurants: row.favorite_restaurants || [],
     referralCode: row.referral_code || '',
     referredBy: row.referred_by || null,
     referralRewardAwarded: row.referral_reward_awarded,
