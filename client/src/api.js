@@ -39,7 +39,10 @@ export async function api(path, options = {}) {
       const preview = legacyCatalogResponse(path);
       if (preview !== undefined) return preview;
     }
-    throw new Error(data.message || `Request failed (${response.status}).`);
+    const error = new Error(data.message || `Request failed (${response.status}).`);
+    error.status = response.status;
+    error.code = data.databaseIssue || data.code || '';
+    throw error;
   }
   return data;
 }

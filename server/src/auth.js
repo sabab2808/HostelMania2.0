@@ -24,6 +24,7 @@ export function profileFromRow(row) {
     phone: row.phone,
     address: row.address,
     role: row.role,
+    isSuperAdmin: row.is_super_admin === true,
     referralCode: row.referral_code || '',
     referredBy: row.referred_by || null,
     referralRewardAwarded: row.referral_reward_awarded,
@@ -125,6 +126,7 @@ export function publicUser(user) {
     phone: user.phone,
     address: user.address,
     role: user.role === 'customer' ? 'student' : user.role,
+    isSuperAdmin: user.isSuperAdmin === true,
     referralCode: user.referralCode || '',
     loyaltyPoints: user.loyaltyPoints || 0,
     isActive: user.isActive

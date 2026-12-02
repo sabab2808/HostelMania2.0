@@ -24,6 +24,7 @@ function App() {
         <Route path="/group/:code" element={<Protected role="student"><GroupOrderPage /></Protected>} />
         <Route path="/cart" element={<CartPage />} />
         <Route path="/checkout" element={<Protected role="student"><CheckoutPage /></Protected>} />
+        <Route path="/profile" element={<Protected role="student"><ProfilePage /></Protected>} />
         <Route path="/orders" element={<Protected role="student"><OrdersPage /></Protected>} />
         <Route path="/owner" element={<Protected role="restaurant_owner"><OwnerPage /></Protected>} />
         <Route path="/payment/result" element={<PaymentResultPage />} />
@@ -66,6 +67,7 @@ function SiteLayout() {
             <Link to="/" onClick={() => setMobileOpen(false)}>{t('Home')}</Link>
             <Link to="/restaurants" onClick={() => setMobileOpen(false)}>{t('Restaurants')}</Link>
             {user?.role === 'student' && <Link to="/orders" onClick={() => setMobileOpen(false)}>{t('My orders')}</Link>}
+            {user?.role === 'student' && <Link to="/profile" onClick={() => setMobileOpen(false)}>Profile</Link>}
             {user?.role === 'restaurant_owner' && <Link to="/owner" onClick={() => setMobileOpen(false)}>{t('Owner dashboard')}</Link>}
             {(!user || user?.role === 'student') && <Link to="/cart" className="nav-cart" onClick={() => setMobileOpen(false)}>
               <ShoppingBag size={17} /> {t('Cart')}{count > 0 && <span className="cart-count">{count}</span>}
@@ -89,7 +91,7 @@ function Footer() {
     <div className="footer-main">
       <div className="footer-brand">
         <Link className="brand brand-light" to="/"><span className="brand-mark"><CookingPot size={20} /></span><span>hostel<span className="brand-accent">mania</span><small>GOOD FOOD, GOOD MOOD</small></span></Link>
-        <p>Bringing your neighborhood’s best flavors right to your door.</p>
+        <p>Your hostel’s favorite meals, delivered when class and study leave you hungry.</p>
       </div>
       <div><h4>{t('Explore')}</h4><Link to="/restaurants">{t('Restaurants')}</Link><Link to="/orders">{t('Your orders')}</Link></div>
       <div><h4>{t('Need a hand?')}</h4><a href="mailto:hello@hostelmania.example">hello@hostelmania.example</a><span>Delivery made with care.</span></div>
@@ -149,13 +151,13 @@ function HomePage() {
       <div className="hero-noise" />
       <div className="hero-grid">
         <div className="hero-copy">
-          <span className="eyebrow eyebrow-light"><Sparkles size={14} /> GOOD FOOD, RIGHT AROUND YOU</span>
-          <h1>Good food.<br /><em>Good mood.</em><br />Delivered.</h1>
-          <p>Discover the places your neighborhood loves, and find your new favorite bite.</p>
+          <span className="eyebrow eyebrow-light"><Sparkles size={14} /> GOOD FOOD NEAR YOUR HOSTEL</span>
+          <h1>Study break.<br /><em>Sorted.</em><br />Food’s here.</h1>
+          <p>Find quick bites between classes and late-night study fuel from kitchens serving your hostel.</p>
           <form className="hero-search" onSubmit={event => { event.preventDefault(); window.location.href = `/restaurants?q=${encodeURIComponent(query)}`; }}>
-            <MapPin size={19} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="What are you craving today?" aria-label="Search restaurants" /><button aria-label="Search"><ArrowRight size={19} /></button>
+            <MapPin size={19} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search food near your hostel" aria-label="Search restaurants" /><button aria-label="Search"><ArrowRight size={19} /></button>
           </form>
-          <div className="hero-trust"><span><span className="trust-dot" /> Handpicked local spots</span><span><span className="trust-dot" /> Fresh, made to order</span></div>
+          <div className="hero-trust"><span><span className="trust-dot" /> Kitchens serving nearby hostels</span><span><span className="trust-dot" /> Made fresh when you order</span></div>
         </div>
         <div className="hero-art">
           <div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" />
@@ -165,9 +167,9 @@ function HomePage() {
         </div>
       </div>
       <div className="hero-bottom">
-        <div><span className="hero-bottom-icon"><UtensilsCrossed size={17} /></span><span><b>Local favorites</b><small>Curated with love</small></span></div>
-        <div><span className="hero-bottom-icon"><Bike size={18} /></span><span><b>Easy ordering</b><small>From menu to doorstep</small></span></div>
-        <div><span className="hero-bottom-icon"><BadgeCheck size={18} /></span><span><b>Made with care</b><small>Good food, always</small></span></div>
+        <div><span className="hero-bottom-icon"><UtensilsCrossed size={17} /></span><span><b>Student favorites</b><small>Meals near your hostel</small></span></div>
+        <div><span className="hero-bottom-icon"><Bike size={18} /></span><span><b>Easy ordering</b><small>Delivered to your hostel</small></span></div>
+        <div><span className="hero-bottom-icon"><BadgeCheck size={18} /></span><span><b>Made fresh</b><small>Ready for your next break</small></span></div>
         <a href="#popular" className="hero-scroll">SCROLL TO EXPLORE <ArrowDown size={14} /></a>
       </div>
     </section>
@@ -175,7 +177,7 @@ function HomePage() {
     {(restaurantsState.data?.some(item => item.catalogPreview) || dishesState.data?.some(item => item.catalogPreview)) && <CatalogPreviewNotice />}
 
     <section className="section-wrap category-section">
-      <div className="section-heading"><div><span className="eyebrow">A LITTLE OF EVERYTHING</span><h2>What sounds good?</h2></div><Link className="text-link" to="/restaurants">All restaurants <ArrowRight size={16} /></Link></div>
+      <div className="section-heading"><div><span className="eyebrow">FUEL YOUR NEXT BREAK</span><h2>What are you craving?</h2></div><Link className="text-link" to="/restaurants">All restaurants <ArrowRight size={16} /></Link></div>
       <div className="category-pills">
         {(categories.length ? categories : [{ name: 'Comfort food' }, { name: 'Italian' }, { name: 'Asian' }, { name: 'Something sweet' }]).map((category, index) => (
           <Link to={`/restaurants?category=${encodeURIComponent(category._id || category.name)}`} className={`category-pill category-${index % 4}`} key={category._id || category.name}>
@@ -186,7 +188,7 @@ function HomePage() {
     </section>
 
     <section className="section-wrap popular-section" id="popular">
-      <div className="section-heading"><div><span className="eyebrow">THE CROWD-PLEASERS</span><h2>Popular right now</h2><p className="section-subtitle">A few delicious reasons to skip the dishes.</p></div><Link className="text-link" to="/restaurants">Browse the menu <ArrowRight size={16} /></Link></div>
+      <div className="section-heading"><div><span className="eyebrow">STUDENT FAVORITES</span><h2>Popular right now</h2><p className="section-subtitle">Good picks for class breaks, shared rooms, and late-night study.</p></div><Link className="text-link" to="/restaurants">Browse the menu <ArrowRight size={16} /></Link></div>
       {dishesState.loading ? <Loading label="Finding the favorites" /> : dishesState.error ? <ErrorState error={dishesState.error} retry={dishesState.refresh} /> : (
         <div className="dish-grid">
           {dishesState.data?.map((dish, index) => <DishCard dish={dish} key={dish._id} index={index} />)}
@@ -197,13 +199,13 @@ function HomePage() {
 
     <section className="story-banner">
       <div className="story-art"><div className="story-blob" /><div className="story-photo" /></div>
-      <div className="story-copy"><span className="eyebrow eyebrow-light">A BETTER WAY TO EAT LOCAL</span><h2>Your next favorite<br /><em>is closer than you think.</em></h2><p>From a quick lunch to a proper feast, discover independent kitchens serving something special in your neighborhood.</p><Link className="button button-cream" to="/restaurants">Meet your new favorite <ArrowRight size={17} /></Link></div>
-      <div className="story-stamp"><span>LOCAL<br />LOVE</span><Heart size={19} fill="currentColor" /></div>
+      <div className="story-copy"><span className="eyebrow eyebrow-light">MADE FOR HOSTEL LIFE</span><h2>Your next study-break meal<br /><em>is just around the corner.</em></h2><p>Find nearby kitchens, see delivery charges up front, and order a proper meal without leaving your hostel.</p><Link className="button button-cream" to="/restaurants">Find food near me <ArrowRight size={17} /></Link></div>
+      <div className="story-stamp"><span>HOSTEL<br />FAVORITE</span><Heart size={19} fill="currentColor" /></div>
     </section>
 
     <section className="section-wrap restaurant-preview">
-      <div className="section-heading"><div><span className="eyebrow">GOOD NEIGHBORS, GREAT FOOD</span><h2>Worth knowing about</h2></div><Link className="text-link" to="/restaurants">See all spots <ArrowRight size={16} /></Link></div>
-      {restaurantsState.loading ? <Loading label="Finding local spots" /> : restaurantsState.error ? <ErrorState error={restaurantsState.error} retry={restaurantsState.refresh} /> : (
+      <div className="section-heading"><div><span className="eyebrow">KITCHENS NEAR YOUR HOSTEL</span><h2>What’s cooking nearby?</h2></div><Link className="text-link" to="/restaurants">See all spots <ArrowRight size={16} /></Link></div>
+      {restaurantsState.loading ? <Loading label="Finding kitchens near you" /> : restaurantsState.error ? <ErrorState error={restaurantsState.error} retry={restaurantsState.refresh} /> : (
         <div className="restaurant-grid">
           {restaurantsState.data?.slice(0, 3).map((restaurant, index) => <RestaurantCard restaurant={restaurant} key={restaurant._id} index={index} />)}
         </div>
@@ -215,11 +217,13 @@ function HomePage() {
 function DishCard({ dish, index = 0 }) {
   const { add } = useCart();
   const restaurantId = dish.restaurant?._id || dish.restaurant;
+  const restaurantPaused = dish.restaurant?.isAcceptingOrders === false;
+  const orderingUnavailable = dish.catalogPreview || restaurantPaused;
   return <article className="dish-card">
     <Link className={`dish-image food-image-${(index % 6) + 1}`} to={restaurantId ? `/restaurants/${restaurantId}` : '/restaurants'} style={dish.image ? { backgroundImage: `url("${imageUrl(dish.image)}")` } : undefined}>
       <span className="dish-tag">{index === 0 ? 'FAN FAVORITE' : 'MADE FRESH'}</span><span className="dish-image-arrow"><ArrowUpRight size={17} /></span>
     </Link>
-    <div className="dish-info"><div><span className="dish-restaurant">{dish.restaurant?.name || 'FROM OUR KITCHEN'}</span><h3>{dish.name}</h3></div><button className="add-dish" disabled={dish.catalogPreview} title={dish.catalogPreview ? 'Ordering is unavailable while the database is disconnected.' : undefined} onClick={() => add(dish, restaurantId)} aria-label={`Add ${dish.name} to cart`}><Plus size={19} /></button></div>
+    <div className="dish-info"><div><span className="dish-restaurant">{dish.restaurant?.name || 'FROM OUR KITCHEN'}</span><h3>{dish.name}</h3></div><button className="add-dish" disabled={orderingUnavailable} title={dish.catalogPreview ? 'Ordering is unavailable while the database is disconnected.' : restaurantPaused ? 'This restaurant has paused new orders.' : undefined} onClick={() => add(dish, restaurantId)} aria-label={`Add ${dish.name} to cart`}><Plus size={19} /></button></div>
     <p className="dish-description">{dish.description}</p><div className="dish-bottom"><span className="dish-price">{money(dish.price)}</span><span className="dish-made"><Leaf size={13} /> Made with care</span></div>
   </article>;
 }
@@ -302,7 +306,7 @@ function RestaurantsPage() {
     return 0;
   });
   return <div className="page-shell">
-    <section className="page-hero restaurants-hero"><div><span className="eyebrow eyebrow-light">FIND YOUR NEXT FAVORITE</span><h1>Good things<br /><em>are around the corner.</em></h1><p>Get to know the local kitchens making good food happen.</p></div><div className="page-hero-mark"><CookingPot size={76} strokeWidth={1} /></div></section>
+    <section className="page-hero restaurants-hero"><div><span className="eyebrow eyebrow-light">FOOD NEAR YOUR HOSTEL</span><h1>Find your next<br /><em>study-break meal.</em></h1><p>Browse nearby kitchens, check delivery fees, and find a meal that fits your day.</p></div><div className="page-hero-mark"><CookingPot size={76} strokeWidth={1} /></div></section>
     {state.data?.some(item => item.catalogPreview) && <CatalogPreviewNotice />}
     <section className="section-wrap listing-section">
       <div className="filter-toolbar">
@@ -366,7 +370,8 @@ function RestaurantPage() {
           <span className="menu-count">Showing {filteredDishes.length} of {dishes.data?.length || 0} dishes</span>
           <label className="menu-search"><Search size={16} aria-hidden="true" /><input value={menuSearch} onChange={event => setMenuSearch(event.target.value)} placeholder="Find a dish" aria-label="Search this menu" />{menuSearch && <button type="button" className="filter-clear" onClick={() => setMenuSearch('')} aria-label="Clear menu search"><X size={15} /></button>}</label>
         </div>
-        {dishes.loading ? <Loading /> : dishes.error ? <ErrorState error={dishes.error} retry={dishes.refresh} /> : filteredDishes.length ? <div className="menu-dishes">{filteredDishes.map((dish, index) => <MenuDish dish={dish} restaurantId={id} serviceArea={serviceArea} index={index} key={dish._id} />)}</div> : dishes.data?.length ? <EmptyState title="No dishes match that search" text="Try a different dish name or ingredient." action={<button type="button" className="text-link" onClick={() => setMenuSearch('')}>Clear search</button>} /> : <EmptyState title="This menu is being refreshed" text="Please check again a little later." />}
+        {current.isAcceptingOrders === false && <div className="restaurant-paused-notice" role="status">This restaurant has paused new orders. You can still browse the menu.</div>}
+        {dishes.loading ? <Loading /> : dishes.error ? <ErrorState error={dishes.error} retry={dishes.refresh} /> : filteredDishes.length ? <div className="menu-dishes">{filteredDishes.map((dish, index) => <MenuDish dish={dish} restaurantId={id} serviceArea={serviceArea} orderPaused={current.isAcceptingOrders === false} index={index} key={dish._id} />)}</div> : dishes.data?.length ? <EmptyState title="No dishes match that search" text="Try a different dish name or ingredient." action={<button type="button" className="text-link" onClick={() => setMenuSearch('')}>Clear search</button>} /> : <EmptyState title="This menu is being refreshed" text="Please check again a little later." />}
         <RestaurantReviews state={reviews} />
       </div>
       <CartSummary compact />
@@ -387,11 +392,11 @@ function RestaurantReviews({ state }) {
   }
   return <section className="restaurant-reviews"><div className="section-heading"><div><span className="eyebrow">GOOD WORDS FROM OUR GUESTS</span><h2>Reviews</h2></div>{state.data?.count > 0 && <span className="review-summary"><Star size={15} fill="currentColor" /> {state.data.average} · {state.data.count}</span>}</div>
     {notice && <p role="status" className="review-notice">{notice}</p>}
-    {state.loading ? <Loading label="Loading reviews" /> : state.error ? <ErrorState error={state.error} retry={state.refresh} /> : state.data?.reviews?.length ? <div className="review-list">{state.data.reviews.map(review => <article className="public-review" key={review._id}><div><b>{review.user?.firstName || 'Guest'}</b><span>{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</span></div>{review.comment && <p>{review.comment}</p>}<small>{new Date(review.createdAt).toLocaleDateString()}</small>{user?.role === 'student' && <button className="review-report-button" onClick={() => reportReview(review)}>Report review</button>}</article>)}</div> : <p className="review-empty">No reviews yet. Your delivered order can be the first.</p>}
+    {state.loading ? <Loading label="Loading reviews" /> : state.error ? <ErrorState error={state.error} retry={state.refresh} /> : state.data?.reviews?.length ? <div className="review-list">{state.data.reviews.map(review => <article className="public-review" key={review._id}><div><b>{review.user?.firstName || 'Student'}</b><span>{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</span></div>{review.comment && <p>{review.comment}</p>}<small>{new Date(review.createdAt).toLocaleDateString()}</small>{user?.role === 'student' && <button className="review-report-button" onClick={() => reportReview(review)}>Report review</button>}</article>)}</div> : <p className="review-empty">No reviews yet. Your delivered order can be the first.</p>}
   </section>;
 }
 
-function MenuDish({ dish, restaurantId, serviceArea = '', index }) {
+function MenuDish({ dish, restaurantId, serviceArea = '', orderPaused = false, index }) {
   const { add } = useCart();
   return <article className="menu-dish">
     <div className={`menu-dish-photo food-image-${(index % 6) + 1}`} style={dish.image ? { backgroundImage: `url("${imageUrl(dish.image)}")` } : undefined} />
@@ -401,21 +406,39 @@ function MenuDish({ dish, restaurantId, serviceArea = '', index }) {
       {dish.spiceLevel && dish.spiceLevel !== 'none' && <small className="spice-note">Spice: {dish.spiceLevel}</small>}
       <span className="dish-price">{money(dish.price)}</span>
     </div>
-    <button className="add-dish menu-add" disabled={dish.catalogPreview} title={dish.catalogPreview ? 'Ordering is unavailable while the database is disconnected.' : undefined} onClick={() => add(dish, restaurantId, serviceArea)} aria-label={`Add ${dish.name} to cart`}><Plus size={19} /></button>
+    <button className="add-dish menu-add" disabled={dish.catalogPreview || orderPaused} title={dish.catalogPreview ? 'Ordering is unavailable while the database is disconnected.' : orderPaused ? 'This restaurant has paused new orders.' : undefined} onClick={() => add(dish, restaurantId, serviceArea)} aria-label={`Add ${dish.name} to cart`}><Plus size={19} /></button>
   </article>;
 }
 
 function CartSummary({ compact = false }) {
   const { items, setQuantity, remove, message, clearMessage } = useCart();
+  const { user } = useAuth();
+  const [restaurant, setRestaurant] = useState(null);
+  const [restaurantCheck, setRestaurantCheck] = useState('');
+  const restaurantId = items[0]?.restaurantId;
   const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  useEffect(() => {
+    let active = true;
+    setRestaurant(null);
+    if (!restaurantId) return () => { active = false; };
+    setRestaurantCheck('Loading delivery fee…');
+    api(`/restaurants/${restaurantId}`).then(data => {
+      if (!active) return;
+      setRestaurant(data);
+      setRestaurantCheck('');
+    }).catch(() => { if (active) setRestaurantCheck('Fee confirmed at checkout'); });
+    return () => { active = false; };
+  }, [restaurantId]);
+  const deliveryFee = Number(restaurant?.deliveryFee || 0);
   return <aside className={`cart-summary ${compact ? 'cart-summary-compact' : ''}`}>
     <div className="cart-summary-head"><span className="cart-icon"><ShoppingBag size={18} /></span><div><h3>Your bag</h3><p>{items.reduce((sum, item) => sum + item.quantity, 0)} lovely thing(s)</p></div></div>
     {message && <div className="inline-alert"><span>{message}</span><button onClick={clearMessage} aria-label="Dismiss"><X size={15} /></button></div>}
-    {!items.length ? <div className="cart-empty"><span className="cart-empty-icon">♡</span><b>A little something?</b><p>Your next favorite is waiting to be added.</p></div> : <>
-      <div className="cart-lines">{items.map(item => <div className="cart-line" key={item._id}><div className="cart-line-copy"><b>{item.name}</b><span>{money(item.price)} each</span></div><div className="quantity-stepper"><button onClick={() => setQuantity(item._id, item.quantity - 1)} aria-label={`Remove one ${item.name}`}><Minus size={13} /></button><span>{item.quantity}</span><button onClick={() => setQuantity(item._id, item.quantity + 1)} aria-label={`Add one ${item.name}`}><Plus size={13} /></button></div></div>)}</div>
-      <div className="cart-totals"><span>Subtotal</span><b>{money(total)}</b><span>Delivery</span><b>Calculated at checkout</b></div>
-      <div className="cart-total"><span>Total</span><strong>{money(total)}</strong></div>
-      <Link to="/checkout" className="button button-primary cart-checkout">Good choice, checkout <ArrowRight size={17} /></Link>
+    {!items.length ? <div className="cart-empty"><span className="cart-empty-icon">♡</span><b>Study break coming up?</b><p>Add a meal from a kitchen serving your hostel.</p></div> : <>
+      <div className="cart-lines">{items.map(item => <div className="cart-line" key={item._id}><div className="cart-line-copy"><b>{item.name}</b><span>{money(item.price)} each</span></div><div className="quantity-stepper"><button onClick={() => setQuantity(item._id, item.quantity - 1)} aria-label={`Remove one ${item.name}`}><Minus size={13} /></button><span>{item.quantity}</span><button disabled={item.quantity >= 50} title={item.quantity >= 50 ? 'Maximum quantity reached' : undefined} onClick={() => setQuantity(item._id, item.quantity + 1)} aria-label={`Add one ${item.name}`}><Plus size={13} /></button></div></div>)}</div>
+      <div className="cart-totals"><span>Food subtotal</span><b>{money(total)}</b><span>Delivery estimate</span><b>{restaurant ? (deliveryFee ? money(deliveryFee) : 'Free') : restaurantCheck || 'Checking…'}</b><span>Discount</span><b>Applied at checkout</b></div>
+      <div className="cart-total"><span>Estimated total</span><strong>{money(total + deliveryFee)}</strong></div>
+      <small className="cart-estimate-note">Final total may change with pickup, an offer, or a valid promo code.</small>
+      <Link to="/checkout" className="button button-primary cart-checkout">{user ? 'Continue to checkout' : 'Sign in to order'} <ArrowRight size={17} /></Link>
     </>}
     <div className="cart-assurance"><ShieldCheck size={14} /> Safe, secure, and made with care</div>
   </aside>;
@@ -427,11 +450,73 @@ function CartPage() {
     <section className="section-wrap cart-page"><div className="page-title"><Link className="back-link" to="/restaurants"><ChevronLeft size={16} /> Keep exploring</Link><span className="eyebrow">YOUR VERY GOOD CHOICES</span><h1>Your bag.</h1><p>Take one last look. You're almost at the good part.</p></div>
       {!items.length ? <EmptyState title="Your bag is looking a little light" text="Find something lovely to eat, then come back here." action={<Link className="button button-primary" to="/restaurants">Find a restaurant <ArrowRight size={16} /></Link>} /> : <div className="cart-page-grid"><div className="cart-table">
         <div className="cart-table-header"><span>YOUR FOOD</span><span>QUANTITY</span><span>SUBTOTAL</span></div>
-        {items.map(item => <div className="cart-table-row" key={item._id}><div className="cart-product"><div className="cart-product-image" style={item.image ? { backgroundImage: `url("${imageUrl(item.image)}")` } : undefined} /><div><b>{item.name}</b><span>{money(item.price)} each</span></div></div><div className="quantity-stepper"><button onClick={() => setQuantity(item._id, item.quantity - 1)} aria-label="Decrease"><Minus size={13} /></button><span>{item.quantity}</span><button onClick={() => setQuantity(item._id, item.quantity + 1)} aria-label="Increase"><Plus size={13} /></button></div><div className="cart-row-total">{money(item.price * item.quantity)}<button onClick={() => remove(item._id)} aria-label={`Remove ${item.name}`}><Trash2 size={15} /></button></div></div>)}
+        {items.map(item => <div className="cart-table-row" key={item._id}><div className="cart-product"><div className="cart-product-image" style={item.image ? { backgroundImage: `url("${imageUrl(item.image)}")` } : undefined} /><div><b>{item.name}</b><span>{money(item.price)} each</span></div></div><div className="quantity-stepper"><button onClick={() => setQuantity(item._id, item.quantity - 1)} aria-label={`Decrease ${item.name}`}><Minus size={13} /></button><span>{item.quantity}</span><button disabled={item.quantity >= 50} title={item.quantity >= 50 ? 'Maximum quantity reached' : undefined} onClick={() => setQuantity(item._id, item.quantity + 1)} aria-label={`Increase ${item.name}`}><Plus size={13} /></button></div><div className="cart-row-total">{money(item.price * item.quantity)}<button onClick={() => remove(item._id)} aria-label={`Remove ${item.name}`}><Trash2 size={15} /></button></div></div>)}
         <button className="clear-cart" onClick={clear}><Trash2 size={14} /> Clear your bag</button>
       </div><CartSummary /></div>}
     </section>
   </div>;
+}
+
+function ProfilePage() {
+  const { user, refresh } = useAuth();
+  const [form, setForm] = useState({ firstName: user.firstName || '', lastName: user.lastName || '', phone: user.phone || '', address: user.address || '' });
+  const [offer, setOffer] = useState(null);
+  const [loyalty, setLoyalty] = useState(null);
+  const [coupons, setCoupons] = useState([]);
+  const [couponFeatureAvailable, setCouponFeatureAvailable] = useState(true);
+  const [pointsToRedeem, setPointsToRedeem] = useState(100);
+  const [rewardNotice, setRewardNotice] = useState('');
+  const [rewardError, setRewardError] = useState('');
+  const [rewardBusy, setRewardBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api('/welcome-offer').then(setOffer).catch(() => setOffer(null));
+    api('/loyalty').then(setLoyalty).catch(() => setLoyalty({ points: 0 }));
+    api('/loyalty/coupons').then(data => { setCoupons(data); setCouponFeatureAvailable(true); }).catch(() => { setCoupons([]); setCouponFeatureAvailable(false); });
+  }, []);
+  async function save(event) {
+    event.preventDefault(); setBusy(true); setError(''); setNotice('');
+    try {
+      await api('/me/profile', { method: 'PATCH', body: JSON.stringify(form) });
+      await refresh();
+      setNotice('Your profile is up to date.');
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+  async function redeemForCoupon(event) {
+    event.preventDefault(); setRewardBusy(true); setRewardError(''); setRewardNotice('');
+    try {
+      const coupon = await api('/loyalty/coupons', { method: 'POST', body: JSON.stringify({ points: pointsToRedeem }) });
+      const [updatedLoyalty, updatedCoupons] = await Promise.all([api('/loyalty'), api('/loyalty/coupons')]);
+      setLoyalty(updatedLoyalty); setCoupons(updatedCoupons);
+      setPointsToRedeem(current => Math.min(current, Math.max(100, Math.floor(updatedLoyalty.points / 100) * 100)));
+      setRewardNotice(`Coupon ${coupon.code} is ready for ${money(coupon.discountAmount)} off food.`);
+    } catch (err) { setRewardError(err.message); }
+    finally { setRewardBusy(false); }
+  }
+  const redeemablePoints = Math.min(10000, Math.floor((loyalty?.points || 0) / 100) * 100);
+  return <div className="page-shell page-shell-soft"><section className="section-wrap orders-page">
+    <div className="page-title"><span className="eyebrow">YOUR HOSTELMANIA ACCOUNT</span><h1>Your profile.</h1><p>Manage your details, welcome offer, and order history.</p></div>
+    {offer?.eligible && <div className="referral-card"><div><span className="eyebrow">A LITTLE WELCOME GIFT</span><h3>15% off your next {offer.ordersRemaining} order{offer.ordersRemaining === 1 ? '' : 's'}</h3><p>Your offer applies to food subtotal for your first three orders.</p></div><Link className="button button-outline button-small" to="/restaurants">Browse food</Link></div>}
+    {offer && !offer.eligible && <p className="profile-offer-used">Welcome offer used. You can still earn loyalty rewards on delivered orders.</p>}
+    {notice && <div className="success-alert"><Check size={16} /> {notice}</div>}
+    <section className="profile-rewards"><div><span className="eyebrow">FOOD REWARDS</span><h2>{loyalty?.points ?? user.loyaltyPoints ?? 0} points</h2><p>Earn 10 points for each delivered order. Convert 100 points to a ৳50 food coupon; coupons cover up to half your food subtotal.</p></div>
+      <form onSubmit={redeemForCoupon}><label>Redeem points<select value={Math.min(pointsToRedeem, redeemablePoints) || 100} onChange={event => setPointsToRedeem(Number(event.target.value))} disabled={!couponFeatureAvailable || redeemablePoints < 100}>{Array.from({ length: Math.floor(redeemablePoints / 100) }, (_, index) => (index + 1) * 100).map(points => <option key={points} value={points}>{points} points → {money(points * 0.5)} coupon</option>)}</select></label><button className="button button-primary button-small" disabled={!couponFeatureAvailable || rewardBusy || redeemablePoints < 100}>{rewardBusy ? 'Creating…' : 'Create food coupon'}</button></form>
+      {!couponFeatureAvailable && <p className="profile-offer-used">Coupon setup is pending. Your points are safe, and you can still apply points directly at checkout.</p>}
+      {rewardError && <FormError error={rewardError} />}{rewardNotice && <p className="success-alert">{rewardNotice}</p>}
+      {coupons.length > 0 && <div className="reward-coupon-list"><b>Your coupons</b>{coupons.map(coupon => <div key={coupon.id}><code>{coupon.code}</code><span>{money(coupon.discountAmount)} · {coupon.status === 'available' ? 'Ready to use' : coupon.status === 'reserved' ? 'Applied to an active order' : 'Used'}</span></div>)}</div>}
+    </section>
+    <div className="profile-grid"><form className="checkout-form profile-form" onSubmit={save}><h2>Personal details</h2><FormError error={error} />
+      <label>Email<input value={user.email} readOnly disabled /></label>
+      <label>First name<input value={form.firstName} onChange={event => setForm({ ...form, firstName: event.target.value })} required maxLength="80" /></label>
+      <label>Last name<input value={form.lastName} onChange={event => setForm({ ...form, lastName: event.target.value })} required maxLength="80" /></label>
+      <label>Phone<input value={form.phone} onChange={event => setForm({ ...form, phone: event.target.value })} maxLength="40" /></label>
+      <label>Delivery address<textarea rows="3" value={form.address} onChange={event => setForm({ ...form, address: event.target.value })} maxLength="500" /></label>
+      <button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Save profile'} <Check size={16} /></button>
+    </form><aside className="profile-shortcuts"><span className="eyebrow">YOUR ACCOUNT</span><h2>{user.firstName} {user.lastName}</h2><p>@{user.username}</p><Link className="button button-outline" to="/orders">View order history and tracking <ArrowRight size={16} /></Link><Link className="button button-outline" to="/cart">Go to your cart <ShoppingBag size={16} /></Link></aside></div>
+  </section></div>;
 }
 
 function LoginPage() {
@@ -450,7 +535,7 @@ function LoginPage() {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <AuthPage eyebrow="WELCOME BACK" title={<>Come on in.<br /><em>We've missed you.</em></>} subtitle="Sign in and get back to the good stuff." footer={<>New around here? <Link to="/register">Create an account <ArrowRight size={14} /></Link></>}>
+  return <AuthPage eyebrow="WELCOME BACK" title={<>Come on in.<br /><em>We've missed you.</em></>} subtitle="Sign in and get back to the good stuff." footer={<>New around here? <Link to="/register" state={location.state}>Create an account <ArrowRight size={14} /></Link></>}>
     <form className="auth-form" onSubmit={submit}><FormError error={error} /><label>Email or username<input autoComplete="username" value={values.identity} onChange={event => setValues({ ...values, identity: event.target.value })} required placeholder="you@example.com" /></label><label>Password<input type="password" autoComplete="current-password" value={values.password} onChange={event => setValues({ ...values, password: event.target.value })} required placeholder="Your password" /></label><Link className="text-link" to="/forgot-password">Forgot your password?</Link><button className="button button-primary button-full" disabled={busy}>{busy ? 'Signing you in…' : 'Sign in'} <ArrowRight size={17} /></button></form>
   </AuthPage>;
 }
@@ -524,6 +609,7 @@ function ResetPasswordPage() {
 function RegisterPage({ role = 'student' }) {
   const { register } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const [values, setValues] = useState({ username: '', firstName: '', lastName: '', email: '', phone: '', address: '', password: '', referralCode: searchParams.get('ref') || '' });
   const [error, setError] = useState('');
@@ -531,7 +617,7 @@ function RegisterPage({ role = 'student' }) {
   const set = key => event => setValues(current => ({ ...current, [key]: event.target.value }));
   async function submit(event) {
     event.preventDefault(); setBusy(true); setError('');
-    try { await register({ ...values, role }); navigate(role === 'restaurant_owner' ? '/owner' : '/orders', { replace: true }); }
+    try { await register({ ...values, role }); navigate(role === 'restaurant_owner' ? '/owner' : location.state?.from || '/orders', { replace: true }); }
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
@@ -563,12 +649,21 @@ function CheckoutPage() {
   const [address, setAddress] = useState(user.address || '');
   const [city, setCity] = useState('');
   const [restaurant, setRestaurant] = useState(null);
+  const [restaurantLoading, setRestaurantLoading] = useState(Boolean(items[0]?.restaurantId));
+  const [restaurantAttempt, setRestaurantAttempt] = useState(0);
+  const [databaseReady, setDatabaseReady] = useState(null);
+  const [databaseIssue, setDatabaseIssue] = useState('');
+  const [healthAttempt, setHealthAttempt] = useState(0);
   const [deliveryArea, setDeliveryArea] = useState(items[0]?.serviceArea || '');
   const [fulfillmentMethod, setFulfillmentMethod] = useState('delivery');
   const [pickupPoint, setPickupPoint] = useState('');
   const [scheduledFor, setScheduledFor] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cod');
   const [loyalty, setLoyalty] = useState(null);
+  const [rewardCoupons, setRewardCoupons] = useState([]);
+  const [couponFeatureAvailable, setCouponFeatureAvailable] = useState(true);
+  const [rewardCouponCode, setRewardCouponCode] = useState('');
+  const [welcomeOffer, setWelcomeOffer] = useState(null);
   const [paymentAvailability, setPaymentAvailability] = useState(null);
   const [redeemPoints, setRedeemPoints] = useState(false);
   const [promotionInput, setPromotionInput] = useState('');
@@ -580,14 +675,22 @@ function CheckoutPage() {
   const maxRedeemable = Math.floor((subtotal * 0.5) / 50) * 100;
   const pointsUsed = redeemPoints ? Math.min(loyalty?.points || 0, maxRedeemable) : 0;
   const discount = pointsUsed * 0.5;
+  const selectedRewardCoupon = rewardCoupons.find(coupon => coupon.code === rewardCouponCode && coupon.status === 'available');
+  const rewardCouponEligible = Boolean(selectedRewardCoupon && selectedRewardCoupon.discountAmount <= Number((subtotal * 0.5).toFixed(2)));
+  const rewardCouponDiscount = rewardCouponEligible ? selectedRewardCoupon.discountAmount : 0;
+  const welcomeDiscount = welcomeOffer?.eligible ? Number((subtotal * 0.15).toFixed(2)) : 0;
   const deliveryFee = fulfillmentMethod === 'delivery' ? Number(restaurant?.deliveryFee || 0) : 0;
-  const promotionDiscount = Math.min(promotion?.discount || 0, Math.max(0, subtotal + deliveryFee - discount));
-  const total = subtotal + deliveryFee - discount - promotionDiscount;
+  const promotionDiscount = Math.min(promotion?.discount || 0, Math.max(0, subtotal + deliveryFee - discount - welcomeDiscount - rewardCouponDiscount));
+  const total = Math.max(0, subtotal + deliveryFee - discount - welcomeDiscount - rewardCouponDiscount - promotionDiscount);
   const onlinePaymentEnabled = paymentAvailability?.onlineCheckoutEnabled === true;
   const restaurantId = items[0]?.restaurantId;
+  const minimumOrderMet = !restaurant || subtotal >= Number(restaurant.minimumOrder || 0);
+  const orderingEnabled = databaseReady === true && !restaurantLoading && Boolean(restaurant) && !restaurant.catalogPreview && !busy && minimumOrderMet && (!rewardCouponCode || rewardCouponEligible);
   const earliestSchedule = new Date(Date.now() + 60 * 60 * 1000);
   earliestSchedule.setMinutes(earliestSchedule.getMinutes() - earliestSchedule.getTimezoneOffset());
   async function applyPromotion() {
+    if (rewardCouponCode) { setPromotionError('Remove the reward coupon before applying a promotion code.'); return; }
+    if (databaseReady !== true || !restaurantId) return;
     setPromotionError('');
     setPromotion(null);
     try {
@@ -599,20 +702,73 @@ function CheckoutPage() {
     } catch (err) { setPromotionError(err.message); }
   }
   useEffect(() => {
-    Promise.all([api('/loyalty'), api('/payments/availability')])
-      .then(([rewards, availability]) => { setLoyalty(rewards); setPaymentAvailability(availability); })
-      .catch(err => setError(err.message));
+    api('/loyalty').then(setLoyalty).catch(() => setLoyalty({ points: 0 }));
+    api('/loyalty/coupons').then(data => { setRewardCoupons(data); setCouponFeatureAvailable(true); }).catch(() => { setRewardCoupons([]); setCouponFeatureAvailable(false); });
+    api('/welcome-offer').then(setWelcomeOffer).catch(() => setWelcomeOffer(null));
+    api('/payments/availability').then(setPaymentAvailability).catch(() => setPaymentAvailability({
+      onlineCheckoutEnabled: false,
+      reason: 'Online payment setup could not be checked. Cash on delivery is still available.'
+    }));
   }, []);
   useEffect(() => {
-    if (!restaurantId) return;
+    let active = true;
+    if (!restaurantId) {
+      setRestaurant(null);
+      setRestaurantLoading(false);
+      return () => { active = false; };
+    }
+    setRestaurantLoading(true);
     api(`/restaurants/${restaurantId}`).then(data => {
+      if (!active) return;
       setRestaurant(data);
       setDeliveryArea(current => data.serviceAreas?.some(area => area.toLocaleLowerCase() === current.toLocaleLowerCase()) ? current : '');
       setPickupPoint(data.pickupPoints?.[0] || '');
-    }).catch(err => setError(err.message));
-  }, [restaurantId]);
+    }).catch(err => { if (active) { setRestaurant(null); setError(err.message); } })
+      .finally(() => { if (active) setRestaurantLoading(false); });
+    return () => { active = false; };
+  }, [restaurantId, restaurantAttempt]);
+  useEffect(() => {
+    let active = true;
+    setDatabaseReady(null);
+    api('/health').then(health => {
+      if (active) {
+        setDatabaseIssue('');
+        setDatabaseReady(health.database === 'connected');
+      }
+    }).catch(err => {
+      if (active) {
+        setDatabaseIssue(err.code || '');
+        setDatabaseReady(false);
+      }
+    });
+    return () => { active = false; };
+  }, [healthAttempt]);
+  const databaseMessage = databaseReady === null
+    ? 'Checking that ordering is ready…'
+    : databaseReady
+      ? ''
+      : databaseIssue === 'schema_not_ready'
+        ? 'Ordering is temporarily unavailable while our menu database is being prepared. Your cart remains on this page.'
+        : 'Ordering is temporarily unavailable. Your cart remains on this page; please try again shortly.';
+  function retryDatabaseCheck() {
+    setError('');
+    setHealthAttempt(value => value + 1);
+  }
   async function placeOrder(event) {
-    event.preventDefault(); if (!items.length) return;
+    event.preventDefault();
+    if (busy || !items.length) return;
+    if (databaseReady !== true) {
+      setError('Ordering is temporarily unavailable. Your cart remains on this page; please try again shortly.');
+      return;
+    }
+    if (!restaurant || restaurantLoading || restaurant.catalogPreview) {
+      setError('We could not verify this restaurant menu. Please return to your cart and try again.');
+      return;
+    }
+    if (!minimumOrderMet) {
+      setError(`Add ${money(Number(restaurant.minimumOrder) - subtotal)} more to meet this restaurant’s minimum order.`);
+      return;
+    }
     setBusy(true); setError('');
     try {
       const payload = {
@@ -625,7 +781,8 @@ function CheckoutPage() {
         scheduledFor: scheduledFor ? new Date(scheduledFor).toISOString() : undefined,
         redeemPoints,
         pointsToRedeem: pointsUsed,
-        promotionCode: promotion?.code
+        promotionCode: promotion?.code,
+        rewardCouponCode: rewardCouponCode || undefined
       };
       if (paymentMethod === 'sslcommerz') {
         const result = await api('/payments/sslcommerz', { method: 'POST', body: JSON.stringify(payload) });
@@ -645,7 +802,7 @@ function CheckoutPage() {
           <Link className="back-link" to="/cart"><ChevronLeft size={16} /> Back to your bag</Link>
           <span className="eyebrow">ONE LAST THING</span>
           <h1>Let's make it<br /><em>official.</em></h1>
-          <p>We’ll get the good stuff to the right place.</p>
+          <p>Choose your hostel, add a delivery address, and we’ll bring your order over.</p>
         </div>
         {!items.length ? (
           <EmptyState title="Nothing to check out yet" text="Add a few favorite things to your bag first." action={<Link className="button button-primary" to="/restaurants">Browse restaurants</Link>} />
@@ -653,6 +810,12 @@ function CheckoutPage() {
           <div className="checkout-grid">
             <form className="checkout-form" onSubmit={placeOrder}>
               <FormError error={error} />
+              {(databaseMessage || (!restaurant && !restaurantLoading && databaseReady === true)) && <div className={`checkout-service-status ${databaseReady === false ? 'checkout-service-unavailable' : ''}`} role={databaseReady === false ? 'alert' : 'status'}>
+                <span>{databaseMessage || 'We could not load this restaurant menu.'}</span>
+                {databaseReady === false && <button type="button" className="button button-outline button-small" onClick={retryDatabaseCheck}>Try again</button>}
+                {!restaurant && !restaurantLoading && databaseReady === true && <button type="button" className="button button-outline button-small" onClick={() => setRestaurantAttempt(value => value + 1)}>Retry menu</button>}
+              </div>}
+              {restaurantLoading && <Loading label="Checking restaurant details" />}
               <div className="checkout-step">
                 <span>01</span>
                 <div>
@@ -713,18 +876,26 @@ function CheckoutPage() {
               </div>
               {loyalty?.points > 0 && maxRedeemable >= 100 && (
                 <div className="loyalty-checkout">
-                  <label><input type="checkbox" checked={redeemPoints} onChange={event => setRedeemPoints(event.target.checked)} /><span><b>Use rewards</b><small>{loyalty.points} points · 100 points = ৳50 off (up to 50% of subtotal)</small></span></label>
+                  <label><input type="checkbox" checked={redeemPoints} onChange={event => { setRedeemPoints(event.target.checked); if (event.target.checked) setRewardCouponCode(''); }} /><span><b>Use points directly</b><small>{loyalty.points} points · 100 points = ৳50 off (up to 50% of subtotal)</small></span></label>
                   {redeemPoints && <p>Using {pointsUsed} points saves {money(discount)}.</p>}
                 </div>
               )}
+              <div className="loyalty-checkout">
+                <label>Food reward coupon<select value={rewardCouponCode} onChange={event => { setRewardCouponCode(event.target.value); if (event.target.value) { setRedeemPoints(false); setPromotion(null); setPromotionError(''); } }}>
+                  <option value="">Choose a saved coupon</option>
+                  {rewardCoupons.filter(coupon => coupon.status === 'available').map(coupon => <option key={coupon.id} value={coupon.code} disabled={coupon.discountAmount > Number((subtotal * 0.5).toFixed(2))}>{coupon.code} · {money(coupon.discountAmount)} off{coupon.discountAmount > Number((subtotal * 0.5).toFixed(2)) ? ` (needs ${money(coupon.discountAmount * 2)} food subtotal)` : ''}</option>)}
+                </select></label>
+                {rewardCouponCode && !rewardCouponEligible && selectedRewardCoupon && <p>Add more food to use this coupon. It requires at least {money(selectedRewardCoupon.discountAmount * 2)} in food subtotal.</p>}
+                {loyalty?.points >= 100 && (couponFeatureAvailable ? <Link className="text-link" to="/profile">Make a coupon from your points</Link> : <small>Coupon setup is pending. You can use points directly above.</small>)}
+              </div>
               <div className="promotion-checkout">
                 <label htmlFor="checkout-promotion">Promotion code</label>
-                <div><input id="checkout-promotion" value={promotionInput} onChange={event => { setPromotionInput(event.target.value.toUpperCase()); setPromotion(null); setPromotionError(''); }} maxLength="24" placeholder="Enter a code" /><button type="button" className="button button-outline button-small" disabled={!promotionInput.trim()} onClick={applyPromotion}>{promotion ? 'Applied' : 'Apply'}</button></div>
+                <div><input id="checkout-promotion" value={promotionInput} onChange={event => { setPromotionInput(event.target.value.toUpperCase()); setPromotion(null); setPromotionError(''); }} maxLength="24" placeholder="Enter a code" /><button type="button" className="button button-outline button-small" disabled={!promotionInput.trim() || databaseReady !== true || restaurantLoading} onClick={applyPromotion}>{promotion ? 'Applied' : 'Apply'}</button></div>
                 {promotion && <small className="promotion-success">{promotion.message}</small>}
                 {promotionError && <small className="form-error">{promotionError}</small>}
               </div>
-              <button className="button button-primary button-full checkout-submit" disabled={busy}>
-                {busy ? 'Starting secure checkout…' : paymentMethod === 'cod' ? 'Place my order' : 'Continue to payment'} <ArrowRight size={17} />
+              <button className="button button-primary button-full checkout-submit" disabled={!orderingEnabled}>
+                {busy ? 'Starting secure checkout…' : databaseReady === null ? 'Checking order availability…' : !minimumOrderMet && restaurant ? `Add ${money(Number(restaurant.minimumOrder) - subtotal)} to continue` : paymentMethod === 'cod' ? 'Place my order' : 'Continue to payment'} <ArrowRight size={17} />
               </button>
             </form>
             <aside className="checkout-summary">
@@ -732,12 +903,15 @@ function CheckoutPage() {
               <h3>Your order</h3>
               {items.map(item => <div className="checkout-line" key={item._id}><span><b>{item.quantity} ×</b> {item.name}</span><strong>{money(item.price * item.quantity)}</strong></div>)}
               <div className="checkout-line"><span>Subtotal</span><strong>{money(subtotal)}</strong></div>
-              {discount > 0 && <div className="checkout-line"><span>Rewards discount</span><strong>−{money(discount)}</strong></div>}
+              {discount > 0 && <div className="checkout-line"><span>Points discount</span><strong>−{money(discount)}</strong></div>}
+              {rewardCouponDiscount > 0 && <div className="checkout-line"><span>Food coupon · {rewardCouponCode}</span><strong>−{money(rewardCouponDiscount)}</strong></div>}
+              {welcomeDiscount > 0 && <div className="checkout-line"><span>Welcome offer · order {welcomeOffer.nextOrderNumber} of 3</span><strong>−{money(welcomeDiscount)}</strong></div>}
               {promotionDiscount > 0 && <div className="checkout-line"><span>Promotion · {promotion.code}</span><strong>−{money(promotionDiscount)}</strong></div>}
               <div className="checkout-line"><span>{fulfillmentMethod === 'pickup' ? 'Pickup' : 'Delivery'}</span><b>{fulfillmentMethod === 'pickup' ? 'Free' : deliveryFee ? money(deliveryFee) : 'On us'}</b></div>
               <div className="checkout-total"><span>Total to pay</span><strong>{money(total)}</strong></div>
+              {welcomeOffer?.eligible && <p className="welcome-offer-note">Your 15% welcome offer is ready and applies to the food subtotal on your first three orders.</p>}
               {restaurant?.minimumOrder > 0 && subtotal < restaurant.minimumOrder && <p className="form-error">Add {money(restaurant.minimumOrder - subtotal)} more to meet this restaurant’s minimum order.</p>}
-              <p><Truck size={15} /> {fulfillmentMethod === 'pickup' ? `Ready in about ${restaurant?.preparationMinutes || 30} minutes.` : 'Usually delivered with a smile.'}</p>
+              <p><Truck size={15} /> {fulfillmentMethod === 'pickup' ? `Ready in about ${restaurant?.preparationMinutes || 30} minutes.` : 'We’ll deliver to the hostel address you entered.'}</p>
             </aside>
           </div>
         )}
@@ -796,6 +970,10 @@ function OrderCard({ order, onCancel, onReview }) {
         <div className="order-card-details">
           <div>{order.items.map((item, index) => <div className="order-item" key={`${item.name}-${index}`}><span><b>{item.quantity} ×</b> {item.name}</span><span>{money(item.unitPrice * item.quantity)}</span></div>)}</div>
           {order.discountAmount > 0 && <div className="order-item"><span>Loyalty discount</span><span>−{money(order.discountAmount)}</span></div>}
+          {order.welcomeDiscountAmount > 0 && <div className="order-item"><span>Welcome offer · order {order.welcomeDiscountOrderNumber} of 3</span><span>−{money(order.welcomeDiscountAmount)}</span></div>}
+          {order.rewardCouponDiscountAmount > 0 && <div className="order-item"><span>Food coupon · {order.rewardCouponCode}</span><span>−{money(order.rewardCouponDiscountAmount)}</span></div>}
+          {order.promotionDiscountAmount > 0 && <div className="order-item"><span>Promotion{order.promotionCode ? ` · ${order.promotionCode}` : ''}</span><span>−{money(order.promotionDiscountAmount)}</span></div>}
+          <div className="order-item"><span>{order.fulfillmentMethod === 'pickup' ? 'Pickup' : 'Delivery'}</span><span>{order.deliveryFee ? money(order.deliveryFee) : 'Free'}</span></div>
           <div className="order-address"><MapPin size={15} /><span>{order.fulfillmentMethod === 'pickup' ? `Pickup · ${order.pickupPoint}` : `${order.deliveryArea ? `${order.deliveryArea} · ` : ''}${order.deliveryAddress}`}</span></div>
           {order.scheduledFor && <p className="order-schedule">Scheduled for {new Date(order.scheduledFor).toLocaleString()}</p>}
           {order.estimatedReadyAt && <p className="order-schedule">Estimated ready {new Date(order.estimatedReadyAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</p>}
@@ -1489,6 +1667,12 @@ function AdminPage() {
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
+  async function setAccountRole(account, role) {
+    setBusy(true); setError('');
+    try { await api(`/admin/users/${account._id}`, { method: 'PATCH', body: JSON.stringify({ role }) }); setNotice('Account permissions updated.'); await loadSection(); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
   async function signOut() { await logout(); navigate('/admin/login', { replace: true }); }
   if (loading || !user || user.role !== 'admin') return <Loading label="Opening your dashboard" />;
 
@@ -1498,7 +1682,7 @@ function AdminPage() {
       <section className="admin-content"><div className="admin-page-heading"><div><span className="eyebrow">{new Date().toLocaleDateString(undefined, { weekday: 'long' }).toUpperCase()}, LET'S MAKE IT A GOOD ONE</span><h1>{active === 'overview' ? <>Good morning, {user.firstName} <span>✳</span></> : adminSections.find(item => item.id === active)?.label}</h1><p>{active === 'overview' ? 'Here’s what’s cooking across your restaurants.' : adminDescriptions[active]}</p></div>{adminConfig[active] && active !== 'users' && <button className="button button-primary" onClick={() => startEdit(null)}><Plus size={17} /> Add {active === 'dishes' ? 'menu item' : active === 'categories' ? 'category' : 'restaurant'}</button>}</div>
         {error && <div className="form-error admin-error"><span>{error}</span><button onClick={() => setError('')}><X size={15} /></button></div>}
         {notice && <div className="success-alert"><Check size={16} /> {notice}<button onClick={() => setNotice('')}><X size={15} /></button></div>}
-        {active === 'overview' ? <AdminOverview stats={stats} setActive={setActive} /> : active === 'orders' ? <AdminOrders data={data} busy={busy} notes={notes} setNotes={setNotes} updateOrder={updateOrder} removeItem={removeItem} /> : active === 'reports' ? <AdminReviewReports data={data} busy={busy} resolve={resolveReviewReport} /> : active === 'referrals' ? <AdminReferralSettings data={data} busy={busy} save={saveReferralSettings} /> : active === 'users' ? <AdminUsers data={data} toggleUser={toggleUser} removeItem={removeItem} startEdit={startEdit} /> : <AdminRecords active={active} data={data} busy={busy} startEdit={startEdit} removeItem={removeItem} updateVerification={updateRestaurantVerification} />}
+        {active === 'overview' ? <AdminOverview stats={stats} setActive={setActive} /> : active === 'orders' ? <AdminOrders data={data} busy={busy} notes={notes} setNotes={setNotes} updateOrder={updateOrder} removeItem={removeItem} /> : active === 'reports' ? <AdminReviewReports data={data} busy={busy} resolve={resolveReviewReport} /> : active === 'referrals' ? <AdminReferralSettings data={data} busy={busy} save={saveReferralSettings} /> : active === 'users' ? <AdminUsers data={data} isSuperAdmin={user.isSuperAdmin} toggleUser={toggleUser} setAccountRole={setAccountRole} removeItem={removeItem} startEdit={startEdit} /> : <AdminRecords active={active} data={data} busy={busy} startEdit={startEdit} removeItem={removeItem} updateVerification={updateRestaurantVerification} />}
       </section>
     </main>
     {editing && <AdminModal active={active} editing={editing} form={form} setForm={setForm} categories={categories} restaurants={restaurants} busy={busy} error={error} close={() => { setEditing(null); setError(''); }} submit={saveForm} />}
@@ -1565,16 +1749,16 @@ function AdminReferralSettings({ data, busy, save }) {
   useEffect(() => { setRewardPoints(String(data?.rewardPoints || 0)); }, [data?.rewardPoints]);
   if (!data) return <Loading />;
   return <form className="auth-form admin-form" onSubmit={event => { event.preventDefault(); save(Number(rewardPoints)); }}>
-    <p>Set the loyalty points credited to the inviter after a referred student completes their first order. Set to zero to disable rewards.</p>
+    <p>Set the extra points credited to an inviter after a referred student completes their first order. Customers also earn 10 points for every delivered order.</p>
     <label>Reward points per successful referral<input type="number" min="0" max="10000" step="1" value={rewardPoints} onChange={event => setRewardPoints(event.target.value)} required /></label>
     <button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Save referral settings'}</button>
   </form>;
 }
 
-function AdminUsers({ data, toggleUser, removeItem, startEdit }) {
+function AdminUsers({ data, isSuperAdmin, toggleUser, setAccountRole, removeItem, startEdit }) {
   if (!data) return <Loading />;
   if (!data.length) return <EmptyState title="No student or owner accounts yet" text="New accounts will appear here." />;
-  return <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>ACCOUNT</th><th>ROLE</th><th>CONTACT</th><th>ADDRESS</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>{data.map(account => <tr key={account._id}><td><div className="table-main-cell"><span className="avatar">{account.firstName?.[0]}</span><span><b>{account.firstName} {account.lastName}</b><small>@{account.username}</small></span></div></td><td>{account.role === 'restaurant_owner' ? 'Restaurant owner' : 'Student'}</td><td>{account.email}<small className="table-subline">{account.phone}</small></td><td>{account.address || '—'}</td><td><span className={`availability ${account.isActive ? 'available' : ''}`}>{account.isActive ? 'Active' : 'Paused'}</span></td><td><div className="table-actions"><button onClick={() => startEdit(account)}>Edit</button><button onClick={() => toggleUser(account)}>{account.isActive ? 'Pause' : 'Activate'}</button>{account.role !== 'restaurant_owner' && <button className="action-delete" onClick={() => removeItem(account)}>Delete</button>}</div></td></tr>)}</tbody></table></div>;
+  return <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>ACCOUNT</th><th>ROLE</th><th>CONTACT</th><th>ADDRESS</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>{data.map(account => <tr key={account._id}><td><div className="table-main-cell"><span className="avatar">{account.firstName?.[0]}</span><span><b>{account.firstName} {account.lastName}</b><small>@{account.username}</small></span></div></td><td>{isSuperAdmin && !account.isSuperAdmin ? <select aria-label={`Role for ${account.email}`} value={account.role} onChange={event => setAccountRole(account, event.target.value)}><option value="student">Student</option><option value="restaurant_owner">Restaurant owner</option><option value="admin">Admin</option></select> : account.isSuperAdmin ? 'Owner' : account.role === 'admin' ? 'Admin' : account.role === 'restaurant_owner' ? 'Restaurant owner' : 'Student'}</td><td>{account.email}<small className="table-subline">{account.phone}</small></td><td>{account.address || '—'}</td><td><span className={`availability ${account.isActive ? 'available' : ''}`}>{account.isActive ? 'Active' : 'Paused'}</span></td><td><div className="table-actions"><button onClick={() => startEdit(account)}>Edit</button>{!account.isSuperAdmin && <button onClick={() => toggleUser(account)}>{account.isActive ? 'Pause' : 'Activate'}</button>}{account.role !== 'restaurant_owner' && account.role !== 'admin' && <button className="action-delete" onClick={() => removeItem(account)}>Delete</button>}</div></td></tr>)}</tbody></table></div>;
 }
 
 function AdminOrders({ data, busy, notes, setNotes, updateOrder, removeItem }) {

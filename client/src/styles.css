@@ -256,6 +256,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .cover-facts span:last-child svg { color: #f0c77a; }
 .menu-layout { display: grid; grid-template-columns: minmax(0, 1fr) 315px; align-items: start; gap: 37px; padding-top: 50px; padding-bottom: 82px; }
 .menu-heading { margin-bottom: 14px; }
+.restaurant-paused-notice { margin: 0 0 16px; padding: 11px 13px; color: #785c2d; border: 1px solid #ead8b7; border-radius: 6px; background: #fff8e9; font-size: 10px; line-height: 1.5; }
 .menu-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 17px; }
 .menu-count { color: #83867b; font-size: 10px; }
 .menu-search { width: min(270px, 58%); min-height: 42px; padding: 0 12px; }
@@ -286,9 +287,27 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .quantity-stepper { display: inline-flex; align-items: center; gap: 8px; padding: 4px; border: 1px solid #eae7de; border-radius: 5px; }
 .quantity-stepper button { width: 20px; height: 20px; display: grid; place-items: center; padding: 0; color: var(--green); border: 0; background: transparent; cursor: pointer; }
 .quantity-stepper button:hover { color: var(--orange); }
+.quantity-stepper button:disabled { color: #b6b8b0; cursor: not-allowed; }
 .quantity-stepper span { min-width: 9px; text-align: center; font-size: 10px; font-weight: 700; }
 .cart-totals { display: grid; grid-template-columns: 1fr auto; gap: 9px; padding: 14px 0; color: #777a70; font-size: 10px; }
 .cart-totals b { color: var(--ink); text-align: right; }
+.cart-estimate-note, .welcome-offer-note { display: block; color: #777a70; font-size: 11px; line-height: 1.5; margin: 0 0 12px; }
+.profile-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(240px, .8fr); gap: 22px; align-items: start; margin-top: 28px; }
+.profile-form, .profile-shortcuts { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+.profile-form h2, .profile-shortcuts h2 { margin: 0 0 18px; }
+.profile-shortcuts p { color: var(--muted); margin-bottom: 24px; }
+.profile-shortcuts .button { margin: 0 8px 10px 0; }
+.profile-offer-used { color: var(--muted); margin: 16px 0; }
+.profile-rewards { display: grid; grid-template-columns: 1fr minmax(220px, .7fr); gap: 14px 24px; align-items: center; margin: 24px 0; padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.profile-rewards h2 { margin: 4px 0; }
+.profile-rewards p { color: var(--muted); margin: 5px 0; font-size: 13px; }
+.profile-rewards form label { display: grid; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+.reward-coupon-list { grid-column: 1 / -1; display: grid; gap: 8px; }
+.reward-coupon-list > div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+.reward-coupon-list code { color: var(--green); font-weight: 700; }
+.reward-coupon-list span { color: var(--muted); font-size: 12px; }
+@media (max-width: 720px) { .profile-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .profile-rewards { grid-template-columns: 1fr; } .reward-coupon-list > div { flex-direction: column; gap: 4px; } }
 .free-delivery { color: #69825e !important; }
 .cart-total { display: flex; justify-content: space-between; align-items: center; padding: 13px 0 15px; border-top: 1px solid var(--line); font-size: 11px; font-weight: 700; }
 .cart-total strong { color: var(--green); font-size: 17px; }
@@ -366,6 +385,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .payment-choice > svg { color: #64875b; }
 .checkout-step .payment-note { display: flex; align-items: center; gap: 5px; margin: 10px 0 0; }
 .checkout-submit { min-height: 48px; }
+.checkout-service-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; color: #526b4c; border: 1px solid #d5e2cf; border-radius: 6px; background: #f2f7ef; font-size: 10px; line-height: 1.5; }
+.checkout-service-status > span { flex: 1; }
+.checkout-service-status .button { flex: 0 0 auto; }
+.checkout-service-unavailable { color: #944f39; border-color: #f3d9ce; background: #fff1eb; }
 .checkout-summary { padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: #fffefa; }
 .checkout-summary h3 { margin: 9px 0 17px; font-family: var(--serif); font-size: 20px; }
 .checkout-line { display: flex; justify-content: space-between; gap: 12px; margin: 12px 0; color: #66695f; font-size: 10px; }

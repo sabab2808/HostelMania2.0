@@ -77,8 +77,10 @@ async function configureAdmin(client) {
   if (!username || !/^[a-z0-9_]{3,30}$/.test(username) || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Set a valid ADMIN_USERNAME and ADMIN_EMAIL in the backend environment.');
   }
-  if (typeof password !== 'string' || password.length < 12) {
-    throw new Error('Set an ADMIN_PASSWORD of at least 12 characters in the backend environment.');
+  const masterEmail = (process.env.MASTER_ADMIN_EMAIL || 'sadmansabab2808@gmail.com').trim().toLowerCase();
+  if (email !== masterEmail) throw new Error('ADMIN_EMAIL must match the configured HostelMania owner account.');
+  if (typeof password !== 'string' || password.length < 8) {
+    throw new Error('Set an ADMIN_PASSWORD of at least 8 characters in the backend environment.');
   }
 
   const authUser = await findAuthUserByEmail(client, email);
@@ -114,6 +116,7 @@ async function configureAdmin(client) {
     phone: '',
     address: '',
     role: 'admin',
+    is_super_admin: true,
     is_active: true
   }, { onConflict: 'id' });
   if (error) throw error;
@@ -123,8 +126,12 @@ try {
   const client = getSupabaseAdmin();
   await connectDatabase();
   await seedCatalog(client);
-  await configureAdmin(client);
-  console.log('Supabase seed complete: legacy catalog loaded and administrator configured through Supabase Auth.');
+  if (!process.argv.includes('--catalog-only')) {
+    await configureAdmin(client);
+    console.log('Supabase seed complete: starter catalog loaded and administrator configured through Supabase Auth.');
+  } else {
+    console.log('Supabase catalog seed complete: starter categories, restaurants, and dishes loaded.');
+  }
 } finally {
   await disconnectDatabase();
 }

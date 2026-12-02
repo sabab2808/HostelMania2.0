@@ -20,9 +20,9 @@ Requirements: Node.js 20 or newer and a Supabase project.
 1. Copy `.env.example` to `.env` in the repository root (PowerShell: `Copy-Item .env.example .env`).
 2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` using the Supabase project API settings. Keep the secret key backend-only.
 3. Apply `supabase/migrations/20261201173000_hostelmania_schema.sql` to the project's database. For an automated apply, add a scoped Supabase personal access token as `SUPABASE_ACCESS_TOKEN` in `server/.env` with `database_migrations_write` permission, then run `npm run db:migrate`. The token is only used by this one-off server-side migration command; keep it out of client variables and source control. Alternatively, run the migration in the Supabase SQL Editor.
-4. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and a strong `ADMIN_PASSWORD` in the backend environment. The seed command configures the administrator in Supabase Auth and assigns its profile the `admin` role.
+4. Apply all files in `supabase/migrations` in order. The latest migration enables the new-account 15% offer on its first three orders and owner-controlled admin roles. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment; use the owner email configured by the migration for the master account. The seed command configures that account in Supabase Auth.
 5. Install packages with `npm install`.
-6. Load the sample restaurant/menu catalog and configure the administrator with `npm run seed`.
+6. Load the sample restaurant/menu catalog with `npm run seed:catalog`. To also create or update the administrator in Supabase Auth, set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment and run `npm run seed`.
 7. Start the frontend and API with `npm run dev`.
 8. Open `http://localhost:5173`. Students register at `/register`; restaurant owners register at `/owner/register`; the administrator sign-in is at `/admin/login`.
 

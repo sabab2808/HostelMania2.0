@@ -232,6 +232,11 @@ export function CartProvider({ children }) {
         setMessage('Your cart has items from another restaurant. Clear it to start a new order.');
         return false;
       }
+      const existingItem = items.find(item => item._id === dish._id);
+      if (existingItem?.quantity >= 50) {
+        setMessage('You can add up to 50 of each dish.');
+        return false;
+      }
       const currentArea = items[0]?.serviceArea || '';
       if (currentArea && serviceArea && currentArea.toLocaleLowerCase() !== serviceArea.toLocaleLowerCase()) {
         setMessage('Your cart is set to another hostel or neighborhood. Clear it to start a new order.');
@@ -240,7 +245,7 @@ export function CartProvider({ children }) {
       setItems(current => {
         const found = current.find(item => item._id === dish._id);
         if (found) return current.map(item => item._id === dish._id
-          ? { ...item, quantity: item.quantity + 1, serviceArea: serviceArea || item.serviceArea || currentArea }
+          ? { ...item, quantity: Math.min(50, item.quantity + 1), serviceArea: serviceArea || item.serviceArea || currentArea }
           : { ...item, serviceArea: serviceArea || item.serviceArea || currentArea });
         return [...current, {
           _id: dish._id, name: dish.name, price: dish.price, image: dish.image,

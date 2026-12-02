@@ -159,6 +159,12 @@ function mapOrder(row, relations = {}) {
     total: Number(row.total),
     deliveryFee: Number(row.delivery_fee),
     discountAmount: Number(row.discount_amount),
+    welcomeDiscountAmount: Number(row.welcome_discount_amount || 0),
+    welcomeDiscountOrderNumber: row.welcome_discount_order_number || null,
+    welcomeDiscountReleased: row.welcome_discount_released === true,
+    rewardCouponId: row.reward_coupon_id || null,
+    rewardCouponCode: row.reward_coupon_code || '',
+    rewardCouponDiscountAmount: Number(row.reward_coupon_discount_amount || 0),
     promotionDiscountAmount: Number(row.promotion_discount_amount),
     promotionCode: row.promotion_code,
     promotionRedemptionReleased: row.promotion_redemption_released,
@@ -187,6 +193,17 @@ function mapOrder(row, relations = {}) {
     statusHistory: row.status_history || [],
     createdAt: row.created_at,
     updatedAt: row.updated_at
+  };
+}
+
+function mapRewardCoupon(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    pointsRedeemed: Number(row.points_redeemed),
+    discountAmount: Number(row.discount_amount),
+    status: row.status,
+    createdAt: row.created_at
   };
 }
 
@@ -294,11 +311,11 @@ app.get('/api/payments/availability', (req, res, next) => {
 app.use('/api', (req, res, next) => {
   const path = req.path;
   if (path === '/health' || path === '/payments/availability' || path === '/auth/logout') return next();
-  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|cart(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
+  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|cart(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty(?:\/|$)|welcome-offer$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
   if (!usesDatabase) return next();
   if (/^\/payments\/sslcommerz\/(?:success|fail|cancel|ipn)$/.test(path) && !cleanString(req.body?.tran_id)) return next();
 
-  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|cart(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty$)/.test(path);
+  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|cart(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty(?:\/|$)|welcome-offer$)/.test(path);
   if (requiresAuthentication && !req.cookies?.hostelmania_access && !req.cookies?.hostelmania_refresh) return next();
   if (!isDatabaseReady()) {
     return res.status(503).json({ message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.' });
@@ -413,6 +430,27 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
   }
   const deliveryFee = fulfillmentMethod === 'delivery' ? restaurant.deliveryFee : 0;
   const promotionCode = cleanString(body.promotionCode).toUpperCase();
+  const rewardCouponCode = cleanString(body.rewardCouponCode).toUpperCase();
+  if (rewardCouponCode.length > 32) throw new PaymentGatewayError('Choose a valid reward coupon.', 400);
+  if (rewardCouponCode && promotionCode) throw new PaymentGatewayError('A reward coupon cannot be combined with a promotion code.', 400);
+  let selectedRewardCoupon = null;
+  let rewardCouponDiscountAmount = 0;
+  if (rewardCouponCode) {
+    const { data, error } = await getSupabaseAdmin().from('reward_coupons')
+      .select('id,discount_amount,status').eq('user_id', user.id).eq('code', rewardCouponCode).maybeSingle();
+    if (error) {
+      if (['PGRST202', 'PGRST204', 'PGRST205', '42703', '42P01'].includes(error.code)) {
+        throw new PaymentGatewayError('Food reward coupons are being prepared. Your points remain available.', 503);
+      }
+      throw error;
+    }
+    if (!data || data.status !== 'available') throw new PaymentGatewayError('That reward coupon is unavailable or already in use.', 409);
+    selectedRewardCoupon = data;
+    rewardCouponDiscountAmount = Number(data.discount_amount);
+    if (rewardCouponDiscountAmount > Number((subtotal * 0.5).toFixed(2))) {
+      throw new PaymentGatewayError(`This coupon needs a food subtotal of at least BDT ${(rewardCouponDiscountAmount * 2).toFixed(2)}.`, 400);
+    }
+  }
   let promotion = null;
   let promotionDiscountAmount = 0;
   if (promotionCode) {
@@ -440,6 +478,9 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
   if (!Number.isInteger(requestedPoints) || requestedPoints < 0 || (redeem && requestedPoints === 0)) {
     throw new PaymentGatewayError('Choose a valid number of loyalty points to redeem.', 400);
   }
+  if (requestedPoints > 0 && rewardCouponCode) {
+    throw new PaymentGatewayError('Choose either reward points or a reward coupon for this order.', 400);
+  }
   if (requestedPoints % 100 !== 0) {
     throw new PaymentGatewayError('Points can be redeemed in 100-point increments.', 400);
   }
@@ -448,8 +489,12 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
     throw new PaymentGatewayError('Points can cover up to 50% of your food subtotal.', 400);
   }
   const discountAmount = Number((requestedPoints * 0.5).toFixed(2));
-  promotionDiscountAmount = Number(Math.min(promotionDiscountAmount, Math.max(0, subtotal + deliveryFee - discountAmount)).toFixed(2));
-  const total = Number((subtotal + deliveryFee - discountAmount - promotionDiscountAmount).toFixed(2));
+  const { data: profile, error: profileError } = await getSupabaseAdmin().from('users').select('welcome_discount_orders_used').eq('id', user.id).single();
+  if (profileError) throw profileError;
+  const welcomeDiscountAmount = Number((profile.welcome_discount_orders_used < 3 ? subtotal * 0.15 : 0).toFixed(2));
+  const combinedDiscounts = discountAmount + welcomeDiscountAmount + rewardCouponDiscountAmount;
+  promotionDiscountAmount = Number(Math.min(promotionDiscountAmount, Math.max(0, subtotal + deliveryFee - combinedDiscounts)).toFixed(2));
+  const total = Number(Math.max(0, subtotal + deliveryFee - combinedDiscounts - promotionDiscountAmount).toFixed(2));
   if (method === 'sslcommerz' && (total < 10 || total > 500000)) {
     throw new PaymentGatewayError('Online checkout accepts totals from ৳10 to ৳500,000. Adjust your order or choose cash on delivery.', 400);
   }
@@ -466,7 +511,25 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
   }
   let order;
   let promotionClaimed = false;
+  let welcomeDiscountOrderNumber = null;
+  let claimedRewardCoupon = null;
   try {
+    if (selectedRewardCoupon) {
+      const { data, error } = await getSupabaseAdmin().rpc('claim_reward_coupon', {
+        p_user_id: user.id,
+        p_code: rewardCouponCode,
+        p_max_discount: Number((subtotal * 0.5).toFixed(2))
+      });
+      if (error) throw error;
+      claimedRewardCoupon = Array.isArray(data) ? data[0] : data;
+      if (!claimedRewardCoupon) throw new PaymentGatewayError('That coupon was just used or your order is too small. Refresh checkout and try again.', 409);
+    }
+    if (welcomeDiscountAmount > 0) {
+      const { data: claimed, error } = await getSupabaseAdmin().rpc('claim_welcome_discount_order', { p_user_id: user.id });
+      if (error) throw error;
+      welcomeDiscountOrderNumber = claimed;
+      if (!welcomeDiscountOrderNumber) throw new PaymentGatewayError('Your welcome offer changed. Refresh checkout and try again.', 409);
+    }
     if (promotion) {
       const { data: claim, error } = await getSupabaseAdmin().rpc('claim_promotion', {
         p_promotion_id: promotion.id
@@ -484,6 +547,13 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
       total,
       delivery_fee: deliveryFee,
       discount_amount: discountAmount,
+      welcome_discount_amount: welcomeDiscountAmount,
+      welcome_discount_order_number: welcomeDiscountOrderNumber,
+      ...(claimedRewardCoupon ? {
+        reward_coupon_id: claimedRewardCoupon.id,
+        reward_coupon_code: claimedRewardCoupon.code,
+        reward_coupon_discount_amount: rewardCouponDiscountAmount
+      } : {}),
       promotion_discount_amount: promotionDiscountAmount,
       promotion_code: promotionCode,
       loyalty_points_redeemed: requestedPoints,
@@ -506,7 +576,36 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
       .single();
     if (orderError) throw orderError;
     order = mapOrder(createdOrder);
+    if (claimedRewardCoupon) {
+      const { data: attached, error: attachError } = await getSupabaseAdmin().rpc('attach_reward_coupon_order', {
+        p_coupon_id: claimedRewardCoupon.id,
+        p_order_id: order.id
+      });
+      if (attachError) throw attachError;
+      if (!attached) throw new Error('The reward coupon could not be attached to the order.');
+    }
   } catch (error) {
+    if (order?.id) {
+      const { error: cancelError } = await getSupabaseAdmin().from('orders')
+        .update({ status: 'rejected', status_history: [...order.statusHistory, { status: 'rejected', note: 'Order setup could not be completed.', changedAt: new Date().toISOString() }] })
+        .eq('id', order.id).eq('status', 'pending');
+      if (cancelError) throw cancelError;
+    }
+    if (claimedRewardCoupon) {
+      if (order?.id) {
+        const { error: releaseOrderError } = await getSupabaseAdmin().rpc('release_reward_coupon_for_order', { p_order_id: order.id });
+        if (releaseOrderError) throw releaseOrderError;
+      }
+      const { error: releaseClaimError } = await getSupabaseAdmin().rpc('release_reward_coupon_claim', {
+        p_coupon_id: claimedRewardCoupon.id,
+        p_user_id: user.id
+      });
+      if (releaseClaimError) throw releaseClaimError;
+    }
+    if (welcomeDiscountOrderNumber) {
+      const { error: releaseError } = await getSupabaseAdmin().rpc('release_welcome_discount_order', { p_user_id: user.id });
+      if (releaseError) throw releaseError;
+    }
     if (promotionClaimed) {
       const { data: released, error: releaseError } = await getSupabaseAdmin().rpc('release_promotion_redemption', {
         p_promotion_id: promotion.id
@@ -609,9 +708,39 @@ async function releasePromotionRedemption(order) {
   order.promotionRedemptionReleased = true;
 }
 
+async function releaseWelcomeDiscountOrder(order) {
+  if (!order.welcomeDiscountOrderNumber || order.welcomeDiscountReleased) return;
+  const { data: claimed, error: claimError } = await getSupabaseAdmin()
+    .from('orders').update({ welcome_discount_released: true })
+    .eq('id', order.id).eq('welcome_discount_released', false).select('id').maybeSingle();
+  if (claimError) throw claimError;
+  if (!claimed) return;
+  const { data: released, error } = await getSupabaseAdmin().rpc('release_welcome_discount_order', { p_user_id: order.user });
+  if (error || !released) {
+    const { error: rollbackError } = await getSupabaseAdmin().from('orders')
+      .update({ welcome_discount_released: false }).eq('id', order.id);
+    if (rollbackError) throw rollbackError;
+    if (error) throw error;
+    throw new Error('Could not restore the welcome offer after order cancellation.');
+  }
+  order.welcomeDiscountReleased = true;
+}
+
+async function releaseRewardCoupon(order) {
+  if (!order.rewardCouponId) return;
+  const { error } = await getSupabaseAdmin().rpc('release_reward_coupon_for_order', { p_order_id: order.id });
+  if (error) throw error;
+}
+
+async function consumeRewardCoupon(order) {
+  if (!order.rewardCouponId) return;
+  const { error } = await getSupabaseAdmin().rpc('consume_reward_coupon_for_order', { p_order_id: order.id });
+  if (error) throw error;
+}
+
 async function awardLoyaltyPoints(order) {
   if (order.loyaltyPointsAwarded) return;
-  const earned = Math.floor(order.total / 100);
+  const earned = 10;
   const { data: award, error: awardError } = await getSupabaseAdmin()
     .from('orders')
     .update({ loyalty_points_awarded: true, loyalty_points_earned: earned })
@@ -1282,6 +1411,21 @@ app.get('/api/me/favorites', requireUser, requireCustomer, asyncRoute(async (req
   )));
 }));
 
+app.patch('/api/me/profile', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const firstName = cleanString(req.body.firstName);
+  const lastName = cleanString(req.body.lastName);
+  const phone = cleanString(req.body.phone);
+  const address = cleanString(req.body.address);
+  if (!firstName || !lastName || firstName.length > 80 || lastName.length > 80 || phone.length > 40 || address.length > 500) {
+    return res.status(400).json({ message: 'Enter a first and last name, and keep your contact details within the limits.' });
+  }
+  const { data, error } = await getSupabaseAdmin().from('users')
+    .update({ first_name: firstName, last_name: lastName, phone, address })
+    .eq('id', req.user.id).select('*').single();
+  if (error) throw error;
+  res.json({ user: publicUser(profileFromRow(data)) });
+}));
+
 app.put('/api/me/favorites/:restaurantId', requireUser, requireCustomer, asyncRoute(async (req, res) => {
   if (!validUuid(req.params.restaurantId)) return res.status(400).json({ message: 'Invalid restaurant id.' });
   const { data: restaurant, error: restaurantError } = await getSupabaseAdmin()
@@ -1327,10 +1471,53 @@ app.get('/api/me/referral', requireUser, requireCustomer, asyncRoute(async (req,
 app.get('/api/loyalty', requireUser, requireCustomer, (req, res) => {
   res.json({
     points: req.user.loyaltyPoints || 0,
-    earnRate: '1 point per ৳100 spent on delivered orders',
-    redemption: '100 points = ৳50 off; maximum 50% of subtotal'
+    pointsPerDeliveredOrder: 10,
+    earnRate: 'Earn 10 points for each delivered order.',
+    redemption: 'Redeem 100 points for a ৳50 food coupon. Coupons can cover up to 50% of a food subtotal.'
   });
 });
+
+app.get('/api/loyalty/coupons', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const { data, error } = await getSupabaseAdmin().from('reward_coupons')
+    .select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(50);
+  if (error) {
+    if (['PGRST202', 'PGRST204', 'PGRST205', '42703', '42P01'].includes(error.code)) {
+      return res.status(503).json({ message: 'Food reward coupons are being prepared. Your points still earn on delivered orders.' });
+    }
+    throw error;
+  }
+  res.json(data.map(mapRewardCoupon));
+}));
+
+app.post('/api/loyalty/coupons', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const points = Number(req.body.points);
+  if (!Number.isInteger(points) || points < 100 || points > 10000 || points % 100 !== 0) {
+    return res.status(400).json({ message: 'Choose between 100 and 10,000 points in 100-point increments.' });
+  }
+  const code = `HM-FOOD-${randomBytes(4).toString('hex').toUpperCase()}`;
+  const { data, error } = await getSupabaseAdmin().rpc('redeem_loyalty_points_for_coupon', {
+    p_user_id: req.user.id,
+    p_points: points,
+    p_code: code
+  });
+  if (error) {
+    if (error.code === 'P0001') return res.status(409).json({ message: 'Your points balance changed. Refresh your profile and try again.' });
+    if (['PGRST202', 'PGRST204', 'PGRST205', '42703', '42P01'].includes(error.code)) {
+      return res.status(503).json({ message: 'Food reward coupons are being prepared. Your points have not been used.' });
+    }
+    throw error;
+  }
+  const coupon = Array.isArray(data) ? data[0] : data;
+  if (!coupon) throw new Error('The reward coupon could not be created.');
+  res.status(201).json(mapRewardCoupon(coupon));
+}));
+
+app.get('/api/welcome-offer', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const { data, error } = await getSupabaseAdmin().from('users').select('welcome_discount_orders_used').eq('id', req.user.id).single();
+  if (error) throw error;
+  const used = Number(data.welcome_discount_orders_used || 0);
+  res.json({ eligible: used < 3, discountPercent: 15, ordersUsed: used, ordersRemaining: Math.max(0, 3 - used), nextOrderNumber: used < 3 ? used + 1 : null });
+}));
 
 app.get('/api/restaurants/:id/reviews', asyncRoute(async (req, res) => {
   if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
@@ -1962,10 +2149,13 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   if (status === 'closed') {
     await awardLoyaltyPoints(updatedOrder);
     await awardReferralReward(updatedOrder);
+    await consumeRewardCoupon(updatedOrder);
   }
   if (status === 'rejected') {
     await refundRedeemedPoints(updatedOrder);
     await releasePromotionRedemption(updatedOrder);
+    await releaseWelcomeDiscountOrder(updatedOrder);
+    await releaseRewardCoupon(updatedOrder);
   }
   await publishOrderUpdateToParticipants(updatedOrder);
   const detail = {
@@ -2012,6 +2202,8 @@ app.post('/api/payments/sslcommerz', requireUser, requireCustomer, asyncRoute(as
     if (updateError) throw updateError;
     await refundRedeemedPoints(updatedOrder);
     await releasePromotionRedemption(updatedOrder);
+    await releaseWelcomeDiscountOrder(updatedOrder);
+    await releaseRewardCoupon(updatedOrder);
     await publishOrderUpdateToParticipants(updatedOrder);
     throw error;
   }
@@ -2109,6 +2301,8 @@ async function failPaymentCallback(req, res, next, finalStatus) {
       }
       await refundRedeemedPoints(order);
       await releasePromotionRedemption(order);
+      await releaseWelcomeDiscountOrder(order);
+      await releaseRewardCoupon(order);
       await publishOrderUpdateToParticipants(order);
       notifyCustomerByEmail(order, 'Your HostelMania payment was not completed', 'The online payment did not complete and the order was cancelled.');
     }
@@ -2188,6 +2382,8 @@ app.patch('/api/orders/:id/cancel', requireUser, requireCustomer, asyncRoute(asy
   const updatedOrder = mapOrder(updatedRow);
   await refundRedeemedPoints(updatedOrder);
   await releasePromotionRedemption(updatedOrder);
+  await releaseWelcomeDiscountOrder(updatedOrder);
+  await releaseRewardCoupon(updatedOrder);
   await publishOrderUpdateToParticipants(updatedOrder);
   notifyCustomerByEmail(updatedOrder, 'Your HostelMania order was cancelled', 'Your order was cancelled and any reserved reward points were restored.');
   return res.json(updatedOrder);
@@ -2238,7 +2434,7 @@ app.get('/api/admin/users', asyncRoute(async (req, res) => {
   const { data, error } = await getSupabaseAdmin()
     .from('users')
     .select('*')
-    .in('role', [...studentRoles, 'restaurant_owner'])
+    .in('role', [...studentRoles, 'restaurant_owner', 'admin'])
     .order('created_at', { ascending: false });
   if (error) throw error;
   res.json(data.map(mapProfile));
@@ -2247,6 +2443,11 @@ app.get('/api/admin/users', asyncRoute(async (req, res) => {
 app.patch('/api/admin/users/:id', asyncRoute(async (req, res) => {
   if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid user id.' });
   const updates = {};
+  if (req.body.role !== undefined) {
+    if (!req.user.isSuperAdmin) return res.status(403).json({ message: 'Only the HostelMania owner can change administrator access.' });
+    if (!['student', 'restaurant_owner', 'admin'].includes(req.body.role)) return res.status(400).json({ message: 'Choose a valid account role.' });
+    updates.role = req.body.role;
+  }
   if (typeof req.body.isActive === 'boolean') updates.is_active = req.body.isActive;
   for (const field of ['firstName', 'lastName', 'phone', 'address']) {
     if (typeof req.body[field] === 'string') updates[field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)] = cleanString(req.body[field]);
@@ -2262,10 +2463,13 @@ app.patch('/api/admin/users/:id', asyncRoute(async (req, res) => {
     .from('users')
     .select('*')
     .eq('id', req.params.id)
-    .in('role', [...studentRoles, 'restaurant_owner'])
+    .in('role', [...studentRoles, 'restaurant_owner', 'admin'])
     .maybeSingle();
   if (currentError) throw currentError;
   if (!current) return res.status(404).json({ message: 'Account not found.' });
+  if (current.is_super_admin && ((updates.role && updates.role !== 'admin') || updates.is_active === false)) {
+    return res.status(403).json({ message: 'The owner account cannot be demoted or paused.' });
+  }
   if (updates.email && updates.email !== current.email) {
     const { error: authError } = await client.auth.admin.updateUserById(current.id, {
       email: updates.email,
@@ -2354,7 +2558,7 @@ app.delete('/api/admin/categories/:id', asyncRoute(async (req, res) => {
 app.get('/api/admin/restaurants', asyncRoute(async (req, res) => {
   const { data: restaurants, error } = await getSupabaseAdmin()
     .from('restaurants')
-    .select('*,category:categories(*),owner:users(id,first_name,last_name,email)')
+    .select('*,category:categories(*),owner:users!restaurants_owner_id_fkey(id,first_name,last_name,email)')
     .order('name', { ascending: true });
   if (error) throw error;
   res.json(restaurants.map(restaurant => mapRestaurant(
@@ -2375,7 +2579,7 @@ app.patch('/api/admin/restaurants/:id/verification', asyncRoute(async (req, res)
     })
     .eq('id', req.params.id)
     .not('owner_id', 'is', null)
-    .select('*,owner:users(id,first_name,last_name,email)')
+    .select('*,owner:users!restaurants_owner_id_fkey(id,first_name,last_name,email)')
     .maybeSingle();
   if (error) throw error;
   if (!restaurant) return res.status(404).json({ message: 'Owner-managed restaurant not found.' });
@@ -2385,7 +2589,7 @@ app.patch('/api/admin/restaurants/:id/verification', asyncRoute(async (req, res)
 app.get('/api/admin/review-reports', asyncRoute(async (req, res) => {
   const { data: reports, error } = await getSupabaseAdmin()
     .from('review_reports')
-    .select('*,review:reviews(id,rating,comment,restaurant_id),reporter:users(id,first_name,last_name,email)')
+    .select('*,review:reviews(id,rating,comment,restaurant_id),reporter:users!review_reports_reporter_id_fkey(id,first_name,last_name,email)')
     .order('created_at', { ascending: false });
   if (error) throw error;
   res.json(reports.map(report => ({
@@ -2646,10 +2850,13 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (status === 'closed') {
     await awardLoyaltyPoints(updatedOrder);
     await awardReferralReward(updatedOrder);
+    await consumeRewardCoupon(updatedOrder);
   }
   if (status === 'rejected') {
     await refundRedeemedPoints(updatedOrder);
     await releasePromotionRedemption(updatedOrder);
+    await releaseWelcomeDiscountOrder(updatedOrder);
+    await releaseRewardCoupon(updatedOrder);
   }
   await publishOrderUpdateToParticipants(updatedOrder);
   if (previousStatus !== status) {
@@ -2667,7 +2874,7 @@ app.delete('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
   const { data: order, error: orderError } = await getSupabaseAdmin()
     .from('orders')
-    .select('id,payment_method')
+    .select('id,user_id,payment_method,reward_coupon_id')
     .eq('id', req.params.id)
     .maybeSingle();
   if (orderError) throw orderError;
@@ -2689,6 +2896,13 @@ app.delete('/api/admin/orders/:id', asyncRoute(async (req, res) => {
     .maybeSingle();
   if (error) throw error;
   if (!deleted) return res.status(404).json({ message: 'Order not found.' });
+  if (order.reward_coupon_id) {
+    const { error: releaseError } = await getSupabaseAdmin().rpc('release_reward_coupon_claim', {
+      p_coupon_id: order.reward_coupon_id,
+      p_user_id: order.user_id
+    });
+    if (releaseError) throw releaseError;
+  }
   res.status(204).end();
 }));
 
