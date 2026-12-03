@@ -128,8 +128,8 @@ function useRemote(load, deps = []) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  async function refresh() {
-    setLoading(true);
+  async function refresh({ silent = false } = {}) {
+    if (!silent) setLoading(true);
     setError('');
     try { setData(await load()); }
     catch (err) { setError(err.message); }
@@ -929,10 +929,9 @@ function OrdersPage() {
   useEffect(() => { if (searchParams.get('placed')) setNotice('Your order is in! The restaurant will take it from here.'); }, [searchParams]);
   useEffect(() => { api('/me/referral').then(setReferral).catch(error => console.error('Could not load referral details:', error)); }, [user.id]);
   useEffect(() => {
-    const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-    const events = new EventSource(`${apiBase}/api/orders/events`, { withCredentials: true });
-    events.addEventListener('order-updated', () => state.refresh());
-    return () => events.close();
+    const refreshOrders = () => state.refresh({ silent: true });
+    const interval = window.setInterval(refreshOrders, 15000);
+    return () => window.clearInterval(interval);
   }, [user.id]);
   async function cancelOrder(id) {
     if (!window.confirm('Cancel this order?')) return;
@@ -1044,10 +1043,10 @@ function OwnerPage() {
     api('/owner/meal-bundles').then(setMealBundles).catch(err => setError(err.message));
   }, [section]);
   useEffect(() => {
-    const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-    const events = new EventSource(`${apiBase}/api/owner/events`, { withCredentials: true });
-    events.addEventListener('order-updated', () => api('/owner/orders').then(setOrders).catch(err => setError(err.message)));
-    return () => events.close();
+    const interval = window.setInterval(() => {
+      api('/owner/orders').then(setOrders).catch(err => setError(err.message));
+    }, 15000);
+    return () => window.clearInterval(interval);
   }, [user.id]);
 
   function startRestaurantEdit(restaurant) {

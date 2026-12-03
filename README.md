@@ -30,12 +30,29 @@ The server loads the root `.env` file and `server/.env`. Both are Git-ignored; p
 
 The seed command is safe to rerun: it upserts the sample categories, restaurants, and dishes and configures the administrator in Supabase Auth. It does not import old customer/admin accounts. Until the migration is applied and the catalog is seeded, API-backed workflows remain unavailable; the client may show a clearly labeled browse-only catalog preview.
 
+## Vercel deployment
+
+The repository is configured as a Vercel multi-service project with two services: `client` (the React/Vite app in `client/`) and `server` (the Express API in `server/`). Import the repository root (`./`) and choose **Import multi-service project**. The root `vercel.json` routes `/api/*` publicly to the server service and all other paths to the client service; the client service rewrites browser routes to `index.html`. No service bindings are needed because browser API requests use the public `/api` route and the backend connects directly to Supabase and SSLCOMMERZ.
+
+In the Vercel project settings, add these server environment variables:
+
+- `NODE_ENV=production`
+- `CLIENT_URL=https://your-domain.example` (the exact deployed site origin, with no trailing path)
+- `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY`
+- `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` if you use the seed/admin workflow
+- `PUBLIC_API_URL=https://your-domain.example` if enabling SSLCOMMERZ callbacks
+- SSLCOMMERZ and SMTP settings only when those integrations are configured
+
+Set `CLIENT_URL` to the production domain configured in Vercel, then add `https://your-domain.example/reset-password` to the Supabase Auth redirect allowlist. The client calls `/api` on the same domain by default; leave `VITE_API_URL` unset for this deployment. Never put server secrets in `VITE_*` variables. Run database migrations and catalog seeding separately from the Vercel build using the documented commands and credentials.
+
+Vercel functions are stateless and may run on different instances. Order screens therefore refresh every 15 seconds instead of relying on the API's in-memory event stream. Configure a custom domain before enabling payment callbacks, and set `PUBLIC_API_URL` to that exact origin.
+
 ## Build and production configuration
 
 - `npm run build` creates the static React build in `client/dist/`.
 - `npm test` runs the server API tests; `npm run build` verifies the client production build.
 - `npm run dev` starts the Vite frontend and API; `npm start --workspace server` starts only the API in production.
-- Deploy the client as a static site and the API as a Node service. Set `VITE_API_URL` at client build time to the API origin.
+- For hosting outside Vercel, deploy the client as a static site and the API as a Node service. Set `VITE_API_URL` at client build time to the API origin.
 - Set `CLIENT_URL` on the API to the exact client origin. For cookie-based sign-in, serve the client and API on the same site (for example, `www.example.com` and `api.example.com`) and use HTTPS in production.
 - Set `PUBLIC_API_URL` to the public API origin used for payment callbacks. Add `<CLIENT_URL>/reset-password` to Supabase Auth's allowed redirect URLs for password recovery.
 - Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` as backend service secrets; never publish them in frontend environment variables.
