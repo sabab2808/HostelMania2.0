@@ -60,7 +60,7 @@ Vercel functions are stateless and may run on different instances. Order screens
 
 ## Online payments and premium ordering
 
-Cash on delivery is always available. Optional online checkout uses SSLCOMMERZ's hosted payment page, so payment credentials stay on the API and card details are handled by the provider. Configure these backend-only environment variables:
+Cash on delivery is always available. COD orders stay pending payment until the restaurant records cash received at handoff; an order cannot be marked delivered before collection is recorded. Optional online checkout uses SSLCOMMERZ's hosted payment page, so payment credentials stay on the API and card details are handled by the provider. Configure these backend-only environment variables:
 
 - `SSLCOMMERZ_MODE=sandbox` or `live`
 - `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` from your merchant account
@@ -78,6 +78,6 @@ Restaurant owners manage their restaurant profiles, service areas, menu items, a
 
 The previous courier workflow has been retired: courier login and `/api/courier/*` endpoints are disabled, and courier links/GPS UI are removed. Courier/order-location fields remain in the Supabase schema for compatibility, but courier login and the courier workflow are retired.
 
-Order placement and status emails are optional. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` as backend environment variables. Email delivery failures are logged and do not roll back an order. SMS is not enabled yet because its provider/API is still to be identified; do not configure a guessed endpoint. Email/SMS secrets must remain backend-only.
+Order placement and status emails are optional. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` as backend environment variables. Password recovery also uses these SMTP settings: the API creates a Supabase recovery link and sends it through this mail transport. Add the deployed client URL (including `/reset-password`) to the Supabase Auth redirect URL allowlist. Email delivery failures are logged and do not roll back an order. SMS is not enabled yet because its provider/API is still to be identified; do not configure a guessed endpoint. Email/SMS secrets must remain backend-only.
 
 Live payment settlement and public deployment require your own Supabase project, merchant account, provider channel approval, HTTPS domains, and hosting configuration; those cannot be completed without those external accounts.

@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { randomBytes } from 'node:crypto';
 import { profileFromRow, publicUser, requireAdmin, requireCustomer, requireRestaurantOwner, requireUser, revokeSession, setSessionCookies } from './auth.js';
 import { publishOrderUpdate, streamOrderEvents } from './orderEvents.js';
-import { sendOrderEmail } from './notifications.js';
+import { isEmailConfigured, sendOrderEmail, sendPasswordResetEmail } from './notifications.js';
 import { checkDatabaseConnection, getLastDatabaseIssue, isDatabaseReady } from './database.js';
 import { createSslCommerzSession, getSslCommerzConfig, matchesSslCommerzPayment, PaymentGatewayError, validateSslCommerzPayment } from './sslcommerz.js';
 import { createSupabaseAuthClient, getSupabaseAdmin } from '../supabase.js';
@@ -588,7 +588,7 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
       scheduled_for: scheduledFor?.toISOString() || null,
       estimated_ready_at: (scheduledFor || new Date(Date.now() + restaurant.preparationMinutes * 60 * 1000)).toISOString(),
       payment_method: method,
-      payment_status: method === 'cod' ? 'not_required' : 'pending',
+      payment_status: 'pending',
       gateway_tran_id: method === 'sslcommerz' ? `HM${randomBytes(12).toString('hex')}` : null,
       status_history: [{ status: 'pending', note: 'Order received.', changedAt: new Date().toISOString() }]
     };
@@ -942,13 +942,30 @@ app.post('/api/auth/password-reset', asyncRoute(async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ message: 'Enter the email address for your account.' });
   }
+  if (!isEmailConfigured()) {
+    return res.status(503).json({ message: 'Password reset email is temporarily unavailable. Please contact support.' });
+  }
   const clientUrl = new URL(clientOrigin);
   clientUrl.pathname = '/reset-password';
   clientUrl.search = '';
   clientUrl.hash = '';
   const redirectTo = clientUrl.toString();
-  const { error } = await createSupabaseAuthClient().auth.resetPasswordForEmail(email, { redirectTo });
-  if (error) throw error;
+  const { data, error } = await getSupabaseAdmin().auth.admin.generateLink({
+    type: 'recovery',
+    email,
+    options: { redirectTo }
+  });
+  // Keep the response the same for known and unknown addresses to prevent account discovery.
+  if (error || !data?.properties?.action_link) {
+    if (error) console.error('Could not create a password reset link:', error.code || error.name);
+    return res.json({ message: 'If an account uses that email, a password reset link is on its way.' });
+  }
+  try {
+    await sendPasswordResetEmail({ to: email, resetUrl: data.properties.action_link });
+  } catch (mailError) {
+    console.error('Password reset email could not be sent:', mailError.code || mailError.name);
+    return res.status(503).json({ message: 'Password reset email could not be sent. Please try again shortly.' });
+  }
   return res.json({ message: 'If an account uses that email, a password reset link is on its way.' });
 }));
 
@@ -2137,6 +2154,9 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   if (['out for delivery', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be dispatched or delivered until the payment is verified.' });
   }
+  if (status === 'closed' && order.payment.method === 'cod' && order.payment.status !== 'paid') {
+    return res.status(409).json({ message: 'Confirm cash collection before marking this order delivered.' });
+  }
   if (status === 'rejected' && order.payment.status === 'paid') {
     return res.status(409).json({ message: 'This order has a verified payment. Resolve its refund before cancelling it.' });
   }
@@ -2189,6 +2209,42 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   }[status] || 'Your order status was updated.';
   if (previousStatus !== status) notifyCustomerByEmail(updatedOrder, 'Your HostelMania order status changed', detail);
   res.json(updatedOrder);
+}));
+
+async function confirmCodPaymentReceived(orderId, ownerId = null) {
+  const client = getSupabaseAdmin();
+  const { data: row, error } = await client.from('orders').select('*').eq('id', orderId).maybeSingle();
+  if (error) throw error;
+  if (!row) return { error: 'not_found' };
+  if (ownerId) {
+    const { data: restaurant, error: restaurantError } = await client.from('restaurants')
+      .select('id').eq('id', row.restaurant_id).eq('owner_id', ownerId).maybeSingle();
+    if (restaurantError) throw restaurantError;
+    if (!restaurant) return { error: 'not_found' };
+  }
+  if (row.payment_method !== 'cod') return { error: 'not_cod' };
+  if (row.payment_status === 'paid') return { order: mapOrder(row), alreadyPaid: true };
+  if (row.status !== 'out for delivery' || row.payment_status !== 'pending') return { error: 'not_collectible' };
+  const { data: updated, error: updateError } = await client.from('orders')
+    .update({ payment_status: 'paid', paid_at: new Date().toISOString() })
+    .eq('id', row.id).eq('status', 'out for delivery').eq('payment_method', 'cod').eq('payment_status', 'pending')
+    .select('*').maybeSingle();
+  if (updateError) throw updateError;
+  if (!updated) return { error: 'changed' };
+  const order = mapOrder(updated);
+  await publishOrderUpdateToParticipants(order);
+  notifyCustomerByEmail(order, 'Cash received for your HostelMania order', `Cash on delivery payment of ৳${Number(order.total).toFixed(2)} has been recorded as received.`);
+  return { order };
+}
+
+app.patch('/api/owner/orders/:id/cod-payment', asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const result = await confirmCodPaymentReceived(req.params.id, req.user.id);
+  if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
+  if (result.error === 'not_cod') return res.status(409).json({ message: 'This order does not use cash on delivery.' });
+  if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded after the order is out for delivery.' });
+  if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
+  return res.json(result.order);
 }));
 
 app.post('/api/orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
@@ -2850,6 +2906,9 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (['out for delivery', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be dispatched or delivered until the payment is verified.' });
   }
+  if (status === 'closed' && order.payment.method === 'cod' && order.payment.status !== 'paid') {
+    return res.status(409).json({ message: 'Confirm cash collection before marking this order delivered.' });
+  }
   if (status === 'rejected' && order.payment.status === 'paid') {
     return res.status(409).json({ message: 'This order has a verified payment. Resolve its refund before cancelling it.' });
   }
@@ -2892,6 +2951,15 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
     notifyCustomerByEmail(updatedOrder, 'Your HostelMania order status changed', message);
   }
   return res.json(updatedOrder);
+}));
+app.patch('/api/admin/orders/:id/cod-payment', asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const result = await confirmCodPaymentReceived(req.params.id);
+  if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
+  if (result.error === 'not_cod') return res.status(409).json({ message: 'This order does not use cash on delivery.' });
+  if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded after the order is out for delivery.' });
+  if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
+  return res.json(result.order);
 }));
 app.delete('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });

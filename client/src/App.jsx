@@ -978,7 +978,7 @@ function OrderCard({ order, onCancel, onReview }) {
           {order.estimatedReadyAt && <p className="order-schedule">Estimated ready {new Date(order.estimatedReadyAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</p>}
           {!['closed', 'rejected'].includes(order.status) && <div className="customer-live-tracking"><b>{statusText}</b><p>The restaurant will update your order as it is prepared and delivered.</p></div>}
           <div className="order-tracking"><b>Order updates</b>{order.statusHistory?.map((event, index) => <div key={`${event.changedAt}-${index}`}><span className="tracking-dot" /><span><strong>{{ pending: 'Received', 'in process': 'Preparing', 'out for delivery': 'Out for delivery', closed: 'Delivered', rejected: 'Cancelled' }[event.status] || event.status}</strong>{event.note && ` · ${event.note}`}</span><small>{new Date(event.changedAt).toLocaleString()}</small></div>)}</div>
-          <p className="payment-status">Payment: {order.payment?.method === 'sslcommerz' ? `Online · ${order.payment.status}` : 'Cash on delivery'}{order.loyaltyPointsEarned > 0 && ` · ${order.loyaltyPointsEarned} reward points earned`}</p>
+          <p className="payment-status">Payment: {order.payment?.method === 'sslcommerz' ? `Online · ${order.payment.status}` : `Cash on delivery · ${order.payment?.status === 'paid' ? 'received' : order.payment?.status === 'cancelled' ? 'cancelled' : 'due at handoff'}`}{order.loyaltyPointsEarned > 0 && ` · ${order.loyaltyPointsEarned} reward points earned`}</p>
           {order.status === 'pending' && <button className="button button-outline button-small" onClick={() => onCancel(order._id)}>Cancel order</button>}
           {order.status === 'closed' && (order.review
             ? <p className="review-thanks"><Star size={15} fill="currentColor" /> Your review: {order.review.rating}/5{order.review.comment && ` · “${order.review.comment}”`}</p>
@@ -1234,6 +1234,16 @@ function OwnerPage() {
     finally { setBusy(false); }
   }
 
+  async function confirmCashReceived(order) {
+    setBusy(true); setError('');
+    try {
+      await api(`/owner/orders/${order._id}/cod-payment`, { method: 'PATCH' });
+      setNotice('Cash payment recorded.');
+      setOrders(await api('/owner/orders'));
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
   async function signOut() {
     await logout();
     navigate('/login', { replace: true });
@@ -1305,7 +1315,7 @@ function OwnerPage() {
             <div className="owner-order-heading"><div><span>ORDER · {new Date(order.createdAt).toLocaleString()}</span><h3>{order.user?.firstName} {order.user?.lastName}</h3></div><span className={`availability ${order.status === 'closed' ? 'available' : ''}`}>{labels[order.status] || order.status}</span></div>
             <p><MapPin size={15} /> {order.deliveryArea ? `${order.deliveryArea} · ` : ''}{order.deliveryAddress}{order.deliveryCity ? `, ${order.deliveryCity}` : ''} · {order.user?.phone}</p>
             <div className="owner-order-items">{order.items.map((item, index) => <span key={`${item.name}-${index}`}>{item.quantity} × {item.name}</span>)}</div>
-            <div className="owner-order-footer"><b>{money(order.total)}</b><div>{next && <button className="button button-primary button-small" disabled={busy} onClick={() => updateOrderStatus(order, next[0])}>{next[1]} <ArrowRight size={14} /></button>}{['pending', 'in process'].includes(order.status) && <button className="button button-outline button-small" disabled={busy} onClick={() => updateOrderStatus(order, 'rejected')}>Decline</button>}</div></div>
+            <div className="owner-order-footer"><b>{money(order.total)}<small className="table-subline">Cash on delivery · {order.payment?.status === 'paid' ? 'Received' : order.payment?.status === 'cancelled' ? 'Cancelled' : 'Due'}</small></b><div>{order.payment?.method === 'cod' && order.payment.status !== 'paid' && order.status === 'out for delivery' && <button className="button button-outline button-small" disabled={busy} onClick={() => confirmCashReceived(order)}>Confirm cash received</button>}{next && <button className="button button-primary button-small" disabled={busy} onClick={() => updateOrderStatus(order, next[0])}>{next[1]} <ArrowRight size={14} /></button>}{['pending', 'in process'].includes(order.status) && <button className="button button-outline button-small" disabled={busy} onClick={() => updateOrderStatus(order, 'rejected')}>Decline</button>}</div></div>
           </article>;
         })}</div> : <EmptyState title="No orders yet" text="New student orders for your published restaurants will show up here." />)}
         {section === 'analytics' && (analytics ? <div className="admin-stats">
@@ -1634,6 +1644,15 @@ function AdminPage() {
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
+  async function markCashReceived(order) {
+    setBusy(true); setError('');
+    try {
+      await api(`/admin/orders/${order._id}/cod-payment`, { method: 'PATCH' });
+      setNotice('Cash payment recorded.');
+      await loadSection();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
   async function updateRestaurantVerification(restaurant, status) {
     setBusy(true); setError('');
     try {
@@ -1681,7 +1700,7 @@ function AdminPage() {
       <section className="admin-content"><div className="admin-page-heading"><div><span className="eyebrow">{new Date().toLocaleDateString(undefined, { weekday: 'long' }).toUpperCase()}, LET'S MAKE IT A GOOD ONE</span><h1>{active === 'overview' ? <>Good morning, {user.firstName} <span>✳</span></> : adminSections.find(item => item.id === active)?.label}</h1><p>{active === 'overview' ? 'Here’s what’s cooking across your restaurants.' : adminDescriptions[active]}</p></div>{adminConfig[active] && active !== 'users' && <button className="button button-primary" onClick={() => startEdit(null)}><Plus size={17} /> Add {active === 'dishes' ? 'menu item' : active === 'categories' ? 'category' : 'restaurant'}</button>}</div>
         {error && <div className="form-error admin-error"><span>{error}</span><button onClick={() => setError('')}><X size={15} /></button></div>}
         {notice && <div className="success-alert"><Check size={16} /> {notice}<button onClick={() => setNotice('')}><X size={15} /></button></div>}
-        {active === 'overview' ? <AdminOverview stats={stats} setActive={setActive} /> : active === 'orders' ? <AdminOrders data={data} busy={busy} notes={notes} setNotes={setNotes} updateOrder={updateOrder} removeItem={removeItem} /> : active === 'reports' ? <AdminReviewReports data={data} busy={busy} resolve={resolveReviewReport} /> : active === 'referrals' ? <AdminReferralSettings data={data} busy={busy} save={saveReferralSettings} /> : active === 'users' ? <AdminUsers data={data} isSuperAdmin={user.isSuperAdmin} toggleUser={toggleUser} setAccountRole={setAccountRole} removeItem={removeItem} startEdit={startEdit} /> : <AdminRecords active={active} data={data} busy={busy} startEdit={startEdit} removeItem={removeItem} updateVerification={updateRestaurantVerification} />}
+        {active === 'overview' ? <AdminOverview stats={stats} setActive={setActive} /> : active === 'orders' ? <AdminOrders data={data} busy={busy} notes={notes} setNotes={setNotes} updateOrder={updateOrder} markCashReceived={markCashReceived} removeItem={removeItem} /> : active === 'reports' ? <AdminReviewReports data={data} busy={busy} resolve={resolveReviewReport} /> : active === 'referrals' ? <AdminReferralSettings data={data} busy={busy} save={saveReferralSettings} /> : active === 'users' ? <AdminUsers data={data} isSuperAdmin={user.isSuperAdmin} toggleUser={toggleUser} setAccountRole={setAccountRole} removeItem={removeItem} startEdit={startEdit} /> : <AdminRecords active={active} data={data} busy={busy} startEdit={startEdit} removeItem={removeItem} updateVerification={updateRestaurantVerification} />}
       </section>
     </main>
     {editing && <AdminModal active={active} editing={editing} form={form} setForm={setForm} categories={categories} restaurants={restaurants} busy={busy} error={error} close={() => { setEditing(null); setError(''); }} submit={saveForm} />}
@@ -1760,11 +1779,11 @@ function AdminUsers({ data, isSuperAdmin, toggleUser, setAccountRole, removeItem
   return <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>ACCOUNT</th><th>ROLE</th><th>CONTACT</th><th>ADDRESS</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>{data.map(account => <tr key={account._id}><td><div className="table-main-cell"><span className="avatar">{account.firstName?.[0]}</span><span><b>{account.firstName} {account.lastName}</b><small>@{account.username}</small></span></div></td><td>{isSuperAdmin && !account.isSuperAdmin ? <select aria-label={`Role for ${account.email}`} value={account.role} onChange={event => setAccountRole(account, event.target.value)}><option value="student">Student</option><option value="restaurant_owner">Restaurant owner</option><option value="admin">Admin</option></select> : account.isSuperAdmin ? 'Owner' : account.role === 'admin' ? 'Admin' : account.role === 'restaurant_owner' ? 'Restaurant owner' : 'Student'}</td><td>{account.email}<small className="table-subline">{account.phone}</small></td><td>{account.address || '—'}</td><td><span className={`availability ${account.isActive ? 'available' : ''}`}>{account.isActive ? 'Active' : 'Paused'}</span></td><td><div className="table-actions"><button onClick={() => startEdit(account)}>Edit</button>{!account.isSuperAdmin && <button onClick={() => toggleUser(account)}>{account.isActive ? 'Pause' : 'Activate'}</button>}{account.role !== 'restaurant_owner' && account.role !== 'admin' && <button className="action-delete" onClick={() => removeItem(account)}>Delete</button>}</div></td></tr>)}</tbody></table></div>;
 }
 
-function AdminOrders({ data, busy, notes, setNotes, updateOrder, removeItem }) {
+function AdminOrders({ data, busy, notes, setNotes, updateOrder, markCashReceived, removeItem }) {
   const [statuses, setStatuses] = useState({});
   if (!data) return <Loading />;
   if (!data.length) return <EmptyState title="No orders in the kitchen yet" text="When the first order comes in, you’ll find it here." />;
-  return <div className="admin-table-wrap"><table className="admin-table admin-orders-table"><thead><tr><th>ORDER</th><th>STUDENT</th><th>RESTAURANT</th><th>WHAT THEY ORDERED</th><th>TOTAL</th><th>PAYMENT</th><th>STATUS & UPDATE</th><th>ACTIONS</th></tr></thead><tbody>{data.map(order => <tr key={order._id}><td><b>#{order._id.slice(-6).toUpperCase()}</b><small className="table-subline">{new Date(order.createdAt).toLocaleDateString()}</small></td><td><b>{order.user?.firstName} {order.user?.lastName}</b><small className="table-subline">{order.deliveryArea ? `${order.deliveryArea} · ` : ''}{order.deliveryAddress}</small></td><td>{order.restaurant?.name || '—'}</td><td>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</td><td><b>{money(order.total)}</b>{order.discountAmount > 0 && <small className="table-subline">−{money(order.discountAmount)} rewards</small>}</td><td><b>{order.payment?.method === 'sslcommerz' ? 'Online' : 'Cash'}</b><small className="table-subline">{order.payment?.status || 'not_required'}</small></td><td><div className="order-status-edit"><select value={statuses[order._id] || order.status} onChange={event => setStatuses(current => ({ ...current, [order._id]: event.target.value }))}><option value="pending">Received</option><option value="in process">Preparing</option><option value="out for delivery">Out for delivery</option><option value="closed">Delivered</option><option value="rejected">Cancelled</option></select><input placeholder="Add a note (optional)" value={notes[order._id] || ''} onChange={event => setNotes(current => ({ ...current, [order._id]: event.target.value }))} /><button className="button button-small button-primary" disabled={busy} onClick={() => updateOrder(order, statuses[order._id] || order.status)}>Update</button></div></td><td><button className="table-action-icon action-delete" onClick={() => removeItem(order)} aria-label="Delete order"><Trash2 size={15} /></button></td></tr>)}</tbody></table></div>;
+  return <div className="admin-table-wrap"><table className="admin-table admin-orders-table"><thead><tr><th>ORDER</th><th>STUDENT</th><th>RESTAURANT</th><th>WHAT THEY ORDERED</th><th>TOTAL</th><th>PAYMENT</th><th>STATUS & UPDATE</th><th>ACTIONS</th></tr></thead><tbody>{data.map(order => <tr key={order._id}><td><b>#{order._id.slice(-6).toUpperCase()}</b><small className="table-subline">{new Date(order.createdAt).toLocaleDateString()}</small></td><td><b>{order.user?.firstName} {order.user?.lastName}</b><small className="table-subline">{order.deliveryArea ? `${order.deliveryArea} · ` : ''}{order.deliveryAddress}</small></td><td>{order.restaurant?.name || '—'}</td><td>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</td><td><b>{money(order.total)}</b>{order.discountAmount > 0 && <small className="table-subline">−{money(order.discountAmount)} rewards</small>}</td><td><b>{order.payment?.method === 'sslcommerz' ? 'Online' : 'Cash'}</b><small className="table-subline">{order.payment?.status || 'not_required'}</small>{order.payment?.method === 'cod' && order.payment.status !== 'paid' && order.status === 'out for delivery' && <button className="table-action-link" disabled={busy} onClick={() => markCashReceived(order)}>Confirm received</button>}</td><td><div className="order-status-edit"><select value={statuses[order._id] || order.status} onChange={event => setStatuses(current => ({ ...current, [order._id]: event.target.value }))}><option value="pending">Received</option><option value="in process">Preparing</option><option value="out for delivery">Out for delivery</option><option value="closed">Delivered</option><option value="rejected">Cancelled</option></select><input placeholder="Add a note (optional)" value={notes[order._id] || ''} onChange={event => setNotes(current => ({ ...current, [order._id]: event.target.value }))} /><button className="button button-small button-primary" disabled={busy} onClick={() => updateOrder(order, statuses[order._id] || order.status)}>Update</button></div></td><td><button className="table-action-icon action-delete" onClick={() => removeItem(order)} aria-label="Delete order"><Trash2 size={15} /></button></td></tr>)}</tbody></table></div>;
 }
 
 function AdminModal({ active, editing, form, setForm, categories, restaurants, busy, error, close, submit }) {
