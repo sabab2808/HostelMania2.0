@@ -1833,11 +1833,39 @@ function AdminOrders({ data, busy, notes, setNotes, updateOrder, markCashReceive
   const [statuses, setStatuses] = useState({});
   if (!data) return <Loading />;
   if (!data.length) return <EmptyState title="No orders in the kitchen yet" text="When the first order comes in, you&apos;ll find it here." />;
+  const transitions = {
+    pending: ['in process', 'rejected'],
+    'in process': ['out for delivery', 'ready for pickup', 'rejected'],
+    'out for delivery': ['closed'],
+    'ready for pickup': ['closed']
+  };
+  const statusLabels = {
+    pending: 'Received',
+    'in process': 'Preparing',
+    'out for delivery': 'Out for delivery',
+    'ready for pickup': 'Ready for pickup',
+    closed: 'Delivered / collected',
+    rejected: 'Cancelled'
+  };
   return <div className="admin-table-wrap"><table className="admin-table admin-orders-table"><thead><tr><th>ORDER</th><th>STUDENT</th><th>RESTAURANT</th><th>WHAT THEY ORDERED</th><th>TOTAL</th><th>PAYMENT</th><th>STATUS & UPDATE</th><th>ACTIONS</th></tr></thead><tbody>{data.map((order, index) => {
     const orderId = order?._id || order?.id || `order-${index}`;
     const items = Array.isArray(order?.items) ? order.items : [];
     const payment = order?.payment || {};
-    return <tr key={orderId}><td><b>#{String(orderId).slice(-6).toUpperCase()}</b><small className="table-subline">{order?.createdAt ? new Date(order.createdAt).toLocaleDateString() : '&#8212;'}</small></td><td><b>{order?.user?.firstName || ''} {order?.user?.lastName || ''}</b><small className="table-subline">{order?.deliveryArea ? `${order.deliveryArea} \u00b7 ` : ''}{order?.deliveryAddress || ''}</small>{order?.pickupCode && <small className="table-subline">Pickup code: <strong>{order.pickupCode}</strong></small>}</td><td>{order?.restaurant?.name || '&#8212;'}</td><td>{items.map(item => `${item?.quantity || 0} \u00d7 ${item?.name || 'Item'}`).join(', ') || 'Order details unavailable'}</td><td><b>{money(order?.total)}</b>{order?.discountAmount > 0 && <small className="table-subline">&#8722;{money(order.discountAmount)} rewards</small>}</td><td><b>{payment.method === 'sslcommerz' ? 'Online' : 'Cash'}</b><small className="table-subline">{payment.status || 'not_required'}</small>{payment.method === 'cod' && payment.status !== 'paid' && ((order.fulfillmentMethod === 'pickup' && order.status === 'ready for pickup') || (order.fulfillmentMethod !== 'pickup' && order.status === 'out for delivery')) && <button className="table-action-link" disabled={busy} onClick={() => markCashReceived(order)}>Confirm received</button>}</td><td><div className="order-status-edit"><select value={statuses[orderId] || order?.status || 'pending'} onChange={event => setStatuses(current => ({ ...current, [orderId]: event.target.value }))}><option value="pending">Received</option><option value="in process">Preparing</option><option value="out for delivery">Out for delivery</option><option value="ready for pickup">Ready for pickup</option><option value="closed">Delivered / collected</option><option value="rejected">Cancelled</option></select><input placeholder="Add a note (optional)" value={notes[orderId] || ''} onChange={event => setNotes(current => ({ ...current, [orderId]: event.target.value }))} /><button className="button button-small button-primary" disabled={busy} onClick={() => updateOrder(order, statuses[orderId] || order?.status || 'pending')}>Update</button></div></td><td><button className="table-action-icon action-delete" onClick={() => removeItem(order)} aria-label="Delete order"><Trash2 size={15} /></button></td></tr>;
+    const canProgress = order?.fulfillmentMethod === 'pickup'
+      ? ['pending', 'in process', 'ready for pickup', 'closed'].includes(order?.status)
+      : ['pending', 'in process', 'out for delivery', 'closed'].includes(order?.status);
+    const paymentVerified = payment.method !== 'sslcommerz' || payment.status === 'paid';
+    const availableStatuses = [order?.status, ...(transitions[order?.status] || [])].filter((status, statusIndex, all) => {
+      if (!status || all.indexOf(status) !== statusIndex) return false;
+      if (status === 'out for delivery' && order?.fulfillmentMethod === 'pickup') return false;
+      if (status === 'ready for pickup' && order?.fulfillmentMethod !== 'pickup') return false;
+      if (['out for delivery', 'ready for pickup'].includes(status) && !paymentVerified) return false;
+      if (status === 'closed' && (!canProgress || !paymentVerified || (payment.method === 'cod' && payment.status !== 'paid'))) return false;
+      if (status === 'rejected' && payment.status === 'paid') return false;
+      return true;
+    });
+    const selectedStatus = availableStatuses.includes(statuses[orderId]) ? statuses[orderId] : order?.status;
+    return <tr key={orderId}><td><b>#{String(orderId).slice(-6).toUpperCase()}</b><small className="table-subline">{order?.createdAt ? new Date(order.createdAt).toLocaleDateString() : '\u2014'}</small></td><td><b>{order?.user?.firstName || ''} {order?.user?.lastName || ''}</b><small className="table-subline">{order?.deliveryArea ? `${order.deliveryArea} \u00b7 ` : ''}{order?.deliveryAddress || ''}</small>{order?.pickupCode && <small className="table-subline">Pickup code: <strong>{order.pickupCode}</strong></small>}</td><td>{order?.restaurant?.name || '\u2014'}</td><td>{items.map(item => `${item?.quantity || 0} \u00d7 ${item?.name || 'Item'}`).join(', ') || 'Order details unavailable'}</td><td><b>{money(order?.total)}</b>{order?.discountAmount > 0 && <small className="table-subline">&#8722;{money(order.discountAmount)} rewards</small>}</td><td><b>{payment.method === 'sslcommerz' ? 'Online' : 'Cash'}</b><small className="table-subline">{payment.status || 'not_required'}</small>{payment.method === 'cod' && payment.status !== 'paid' && ((order.fulfillmentMethod === 'pickup' && order.status === 'ready for pickup') || (order.fulfillmentMethod !== 'pickup' && order.status === 'out for delivery')) && <button className="table-action-link" disabled={busy} onClick={() => markCashReceived(order)}>Confirm received</button>}</td><td><div className="order-status-edit"><select value={selectedStatus || 'pending'} onChange={event => setStatuses(current => ({ ...current, [orderId]: event.target.value }))}>{availableStatuses.map(status => <option key={status} value={status}>{statusLabels[status] || status}</option>)}</select><input placeholder="Add a note (optional)" value={notes[orderId] || ''} onChange={event => setNotes(current => ({ ...current, [orderId]: event.target.value }))} /><button className="button button-small button-primary" disabled={busy || !selectedStatus || selectedStatus === order?.status} onClick={() => updateOrder(order, selectedStatus || 'pending')}>Update</button></div></td><td><button className="table-action-icon action-delete" onClick={() => removeItem(order)} aria-label="Delete order"><Trash2 size={15} /></button></td></tr>;
   })}</tbody></table></div>;
 }
 

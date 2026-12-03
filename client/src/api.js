@@ -1,14 +1,20 @@
 import { isLegacyRestaurantPath, legacyCatalogResponse } from './legacyCatalog.js';
 
 const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const API_TIMEOUT_MS = 20000;
 export const apiUrl = path => `${API_URL}/api${path}`;
 
 export async function api(path, options = {}) {
   const canUseCatalogPreview = !options.method || options.method.toUpperCase() === 'GET';
   let response;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  const abortFromCaller = () => controller.abort(options.signal?.reason);
+  options.signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
     response = await fetch(apiUrl(path), {
       ...options,
+      signal: controller.signal,
       credentials: 'include',
       headers: {
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
@@ -18,7 +24,13 @@ export async function api(path, options = {}) {
   } catch (error) {
     const preview = canUseCatalogPreview ? legacyCatalogResponse(path) : undefined;
     if (preview !== undefined) return preview;
+    if (controller.signal.aborted && !options.signal?.aborted) {
+      throw new Error('The server took too long to respond. Please try again.');
+    }
     throw error;
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', abortFromCaller);
   }
   if (response.status === 204) return null;
   const contentType = response.headers.get('content-type') || '';
