@@ -1,12 +1,13 @@
 import { isLegacyRestaurantPath, legacyCatalogResponse } from './legacyCatalog.js';
 
 const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+export const apiUrl = path => `${API_URL}/api${path}`;
 
 export async function api(path, options = {}) {
   const canUseCatalogPreview = !options.method || options.method.toUpperCase() === 'GET';
   let response;
   try {
-    response = await fetch(`${API_URL}/api${path}`, {
+    response = await fetch(apiUrl(path), {
       ...options,
       credentials: 'include',
       headers: {

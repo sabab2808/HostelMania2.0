@@ -42,8 +42,9 @@ function isAllowedMutationOrigin(req) {
 const studentRoles = ['student', 'customer'];
 const orderTransitions = {
   pending: ['in process', 'rejected'],
-  'in process': ['out for delivery', 'rejected'],
+  'in process': ['out for delivery', 'ready for pickup', 'rejected'],
   'out for delivery': ['closed'],
+  'ready for pickup': ['closed'],
   closed: [],
   rejected: []
 };
@@ -203,6 +204,7 @@ function mapOrder(row, relations = {}) {
     deliveryCity: row.delivery_city,
     fulfillmentMethod: row.fulfillment_method,
     pickupPoint: row.pickup_point,
+    pickupCode: row.pickup_code || '',
     scheduledFor: row.scheduled_for,
     estimatedReadyAt: row.estimated_ready_at,
     estimatedDeliveryAt: row.estimated_delivery_at,
@@ -585,6 +587,7 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
       delivery_city: deliveryCity,
       fulfillment_method: fulfillmentMethod,
       pickup_point: fulfillmentMethod === 'pickup' ? pickupPoint : '',
+      pickup_code: fulfillmentMethod === 'pickup' ? randomBytes(5).toString('hex').toUpperCase() : null,
       scheduled_for: scheduledFor?.toISOString() || null,
       estimated_ready_at: (scheduledFor || new Date(Date.now() + restaurant.preparationMinutes * 60 * 1000)).toISOString(),
       payment_method: method,
@@ -647,7 +650,12 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
     }
     throw error;
   }
-  await publishOrderUpdateToParticipants(order);
+  try {
+    await publishOrderUpdateToParticipants(order);
+  } catch (error) {
+    // The order is already committed. A realtime fan-out issue must not make checkout look failed.
+    console.error(`Order ${order.id} was placed, but realtime notification failed:`, error.code || error.name);
+  }
   return order;
 }
 
@@ -2151,7 +2159,10 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   if (!orderTransitions[order.status]?.includes(status)) {
     return res.status(409).json({ message: 'That order status transition is not allowed.' });
   }
-  if (['out for delivery', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
+  if ((status === 'out for delivery' && order.fulfillmentMethod === 'pickup') || (status === 'ready for pickup' && order.fulfillmentMethod !== 'pickup')) {
+    return res.status(409).json({ message: 'Choose the status that matches this order’s delivery or pickup method.' });
+  }
+  if (['out for delivery', 'ready for pickup', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be dispatched or delivered until the payment is verified.' });
   }
   if (status === 'closed' && order.payment.method === 'cod' && order.payment.status !== 'paid') {
@@ -2204,10 +2215,11 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   const detail = {
     'in process': 'The restaurant accepted your order and is preparing it.',
     'out for delivery': 'Your restaurant has sent your order out for delivery.',
-    closed: 'Your order has been delivered.',
+    'ready for pickup': `Your food is ready for pickup at ${updatedOrder.pickupPoint}. Show pickup code ${updatedOrder.pickupCode} to the restaurant when you collect it.`,
+    closed: updatedOrder.fulfillmentMethod === 'pickup' ? 'Your order has been handed over at the restaurant.' : 'Your order has been delivered.',
     rejected: 'The restaurant could not complete your order.'
   }[status] || 'Your order status was updated.';
-  if (previousStatus !== status) notifyCustomerByEmail(updatedOrder, 'Your HostelMania order status changed', detail);
+  if (previousStatus !== status) notifyCustomerByEmail(updatedOrder, status === 'ready for pickup' ? 'Your HostelMania food is ready for pickup' : 'Your HostelMania order status changed', detail);
   res.json(updatedOrder);
 }));
 
@@ -2224,10 +2236,11 @@ async function confirmCodPaymentReceived(orderId, ownerId = null) {
   }
   if (row.payment_method !== 'cod') return { error: 'not_cod' };
   if (row.payment_status === 'paid') return { order: mapOrder(row), alreadyPaid: true };
-  if (row.status !== 'out for delivery' || row.payment_status !== 'pending') return { error: 'not_collectible' };
+  const collectionStatus = row.fulfillment_method === 'pickup' ? 'ready for pickup' : 'out for delivery';
+  if (row.status !== collectionStatus || row.payment_status !== 'pending') return { error: 'not_collectible' };
   const { data: updated, error: updateError } = await client.from('orders')
     .update({ payment_status: 'paid', paid_at: new Date().toISOString() })
-    .eq('id', row.id).eq('status', 'out for delivery').eq('payment_method', 'cod').eq('payment_status', 'pending')
+    .eq('id', row.id).eq('status', collectionStatus).eq('payment_method', 'cod').eq('payment_status', 'pending')
     .select('*').maybeSingle();
   if (updateError) throw updateError;
   if (!updated) return { error: 'changed' };
@@ -2242,7 +2255,7 @@ app.patch('/api/owner/orders/:id/cod-payment', asyncRoute(async (req, res) => {
   const result = await confirmCodPaymentReceived(req.params.id, req.user.id);
   if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
   if (result.error === 'not_cod') return res.status(409).json({ message: 'This order does not use cash on delivery.' });
-  if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded after the order is out for delivery.' });
+  if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded when the order is ready for pickup or out for delivery.' });
   if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
   return res.json(result.order);
 }));
@@ -2906,6 +2919,12 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if (['out for delivery', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be dispatched or delivered until the payment is verified.' });
   }
+  if ((status === 'out for delivery' && order.fulfillmentMethod === 'pickup') || (status === 'ready for pickup' && order.fulfillmentMethod !== 'pickup')) {
+    return res.status(409).json({ message: 'Choose the status that matches this order’s delivery or pickup method.' });
+  }
+  if (status === 'ready for pickup' && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
+    return res.status(409).json({ message: 'An online-payment order cannot be marked ready until payment is verified.' });
+  }
   if (status === 'closed' && order.payment.method === 'cod' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'Confirm cash collection before marking this order delivered.' });
   }
@@ -2945,10 +2964,11 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
     const message = {
       'in process': 'The restaurant accepted your order and is preparing it.',
       'out for delivery': 'Your restaurant has sent your order out for delivery.',
-      closed: 'Your order has been delivered.',
+      'ready for pickup': `Your food is ready for pickup at ${updatedOrder.pickupPoint}. Show pickup code ${updatedOrder.pickupCode} to the restaurant when you collect it.`,
+      closed: updatedOrder.fulfillmentMethod === 'pickup' ? 'Your order has been handed over at the restaurant.' : 'Your order has been delivered.',
       rejected: 'Your order was cancelled.'
     }[status] || 'Your order status was updated.';
-    notifyCustomerByEmail(updatedOrder, 'Your HostelMania order status changed', message);
+    notifyCustomerByEmail(updatedOrder, status === 'ready for pickup' ? 'Your HostelMania food is ready for pickup' : 'Your HostelMania order status changed', message);
   }
   return res.json(updatedOrder);
 }));
@@ -2957,7 +2977,7 @@ app.patch('/api/admin/orders/:id/cod-payment', asyncRoute(async (req, res) => {
   const result = await confirmCodPaymentReceived(req.params.id);
   if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
   if (result.error === 'not_cod') return res.status(409).json({ message: 'This order does not use cash on delivery.' });
-  if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded after the order is out for delivery.' });
+  if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded when the order is ready for pickup or out for delivery.' });
   if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
   return res.json(result.order);
 }));
