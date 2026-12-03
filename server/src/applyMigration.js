@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const migrationPath = path.join(projectRoot, 'supabase', 'migrations', '20261201173000_hostelmania_schema.sql');
+const migrationDirectory = path.join(projectRoot, 'supabase', 'migrations');
 const accessToken = process.env.SUPABASE_ACCESS_TOKEN?.trim();
 const supabaseUrl = process.env.SUPABASE_URL?.trim();
 
@@ -24,28 +24,66 @@ try {
   process.exit(1);
 }
 
-const query = await fs.readFile(migrationPath, 'utf8');
-const name = path.basename(migrationPath, '.sql');
+const files = (await fs.readdir(migrationDirectory))
+  .filter(file => /^\d+_.+\.sql$/i.test(file))
+  .sort((first, second) => first.localeCompare(second));
+if (!files.length) {
+  console.error(`No SQL migrations were found in ${migrationDirectory}.`);
+  process.exit(1);
+}
+
 let response;
 try {
   response = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/database/migrations`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ name, query }),
+    headers: { Authorization: `Bearer ${accessToken}` },
     signal: AbortSignal.timeout(120_000)
   });
 } catch (error) {
-  console.error(`Could not reach Supabase Management API: ${error.message}`);
+  console.error(`Could not read Supabase migration history: ${error.message}`);
   process.exit(1);
 }
 
 if (!response.ok) {
   const detail = (await response.text()).slice(0, 1200);
-  console.error(`Supabase rejected migration ${name} (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`);
+  console.error(`Could not read Supabase migration history (HTTP ${response.status}). Ensure the token has database_migrations_read and database_migrations_write permissions.${detail ? ` ${detail}` : ''}`);
   process.exit(1);
 }
 
-console.log(`Applied migration ${name} to Supabase project ${projectRef}.`);
+const appliedMigrations = await response.json();
+const appliedVersions = new Set(Array.isArray(appliedMigrations)
+  ? appliedMigrations.map(migration => String(migration.version || ''))
+  : []);
+
+for (const file of files) {
+  const version = file.match(/^(\d+)_/)?.[1];
+  if (!version) continue;
+  if (appliedVersions.has(version)) {
+    console.log(`Skipping already applied migration ${file}.`);
+    continue;
+  }
+
+  const name = path.basename(file, '.sql');
+  const query = await fs.readFile(path.join(migrationDirectory, file), 'utf8');
+  try {
+    response = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/database/migrations`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ name, query }),
+      signal: AbortSignal.timeout(120_000)
+    });
+  } catch (error) {
+    console.error(`Could not reach Supabase Management API while applying ${file}: ${error.message}`);
+    process.exit(1);
+  }
+
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 1200);
+    console.error(`Supabase rejected migration ${file} (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`);
+    process.exit(1);
+  }
+
+  console.log(`Applied migration ${file} to Supabase project ${projectRef}.`);
+}

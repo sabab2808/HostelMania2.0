@@ -2,6 +2,9 @@ import { getSupabaseAdmin } from '../supabase.js';
 
 let connected = false;
 let lastDatabaseIssue = '';
+let healthCheckPromise;
+let retryAfter = 0;
+const retryDelayMs = 5000;
 
 export const REQUIRED_TABLE_COLUMNS = Object.freeze([
   ['categories', 'id,name,created_at,updated_at'],
@@ -64,15 +67,28 @@ export async function connectDatabase(client = getSupabaseAdmin()) {
 }
 
 export async function checkDatabaseConnection() {
+  if (healthCheckPromise) return healthCheckPromise;
+  if (!connected && Date.now() < retryAfter) return false;
+
+  healthCheckPromise = (async () => {
+    try {
+      await connectDatabase();
+      retryAfter = 0;
+      return true;
+    } catch (error) {
+      connected = false;
+      lastDatabaseIssue = databaseIssue(error);
+      retryAfter = Date.now() + retryDelayMs;
+      const code = databaseErrorCode(error);
+      console.error('Supabase database health check failed:', databaseErrorName(error), code);
+      return false;
+    }
+  })();
+
   try {
-    await connectDatabase();
-    return true;
-  } catch (error) {
-    connected = false;
-    lastDatabaseIssue = databaseIssue(error);
-    const code = databaseErrorCode(error);
-    console.error('Supabase database health check failed:', databaseErrorName(error), code);
-    return false;
+    return await healthCheckPromise;
+  } finally {
+    healthCheckPromise = undefined;
   }
 }
 
@@ -83,4 +99,5 @@ export function isDatabaseReady() {
 export async function disconnectDatabase() {
   connected = false;
   lastDatabaseIssue = '';
+  retryAfter = 0;
 }

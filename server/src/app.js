@@ -15,6 +15,30 @@ const app = express();
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const validUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const cleanString = value => typeof value === 'string' ? value.trim() : '';
+function resolveClientOrigin() {
+  if (process.env.CLIENT_URL?.trim()) return new URL(process.env.CLIENT_URL.trim()).origin;
+  const deploymentHost = process.env.VERCEL_ENV === 'production'
+    ? process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL
+    : process.env.VERCEL_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  if (deploymentHost?.trim()) return new URL(`https://${deploymentHost.trim().replace(/^https?:\/\//i, '')}`).origin;
+  return 'http://localhost:5173';
+}
+const clientOrigin = resolveClientOrigin();
+function isAllowedMutationOrigin(req) {
+  const origin = req.get('origin');
+  if (origin === clientOrigin) return true;
+  if (process.env.CLIENT_URL?.trim() || !process.env.VERCEL_URL || !origin) return false;
+
+  try {
+    const requestOrigin = new URL(origin);
+    const requestHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const requestProtocol = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    return requestOrigin.host.toLowerCase() === requestHost.toLowerCase() &&
+      requestOrigin.protocol === `${requestProtocol.replace(/:$/, '')}:`;
+  } catch {
+    return false;
+  }
+}
 const studentRoles = ['student', 'customer'];
 const orderTransitions = {
   pending: ['in process', 'rejected'],
@@ -268,14 +292,13 @@ async function getCartForUser(userId) {
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: clientOrigin,
   credentials: true
 }));
 app.use((req, res, next) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   if (/^\/api\/payments\/sslcommerz\/(success|fail|cancel|ipn)$/.test(req.path)) return next();
-  const expectedOrigin = new URL(process.env.CLIENT_URL || 'http://localhost:5173').origin;
-  if (req.get('origin') !== expectedOrigin) return res.status(403).json({ message: 'Request origin is not allowed.' });
+  if (!isAllowedMutationOrigin(req)) return res.status(403).json({ message: 'Request origin is not allowed.' });
   return next();
 });
 app.use(express.json({ limit: '1mb' }));
@@ -308,7 +331,7 @@ app.get('/api/payments/availability', (req, res, next) => {
   }
 });
 
-app.use('/api', (req, res, next) => {
+app.use('/api', asyncRoute(async (req, res, next) => {
   const path = req.path;
   if (path === '/health' || path === '/payments/availability' || path === '/auth/logout') return next();
   const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|cart(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty(?:\/|$)|welcome-offer$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
@@ -317,11 +340,11 @@ app.use('/api', (req, res, next) => {
 
   const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|cart(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty(?:\/|$)|welcome-offer$)/.test(path);
   if (requiresAuthentication && !req.cookies?.hostelmania_access && !req.cookies?.hostelmania_refresh) return next();
-  if (!isDatabaseReady()) {
+  if (!isDatabaseReady() && !await checkDatabaseConnection()) {
     return res.status(503).json({ message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.' });
   }
   return next();
-});
+}));
 
 app.post('/api/promotions/validate', asyncRoute(async (req, res) => {
   const restaurantId = req.body.restaurantId;
@@ -919,7 +942,7 @@ app.post('/api/auth/password-reset', asyncRoute(async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ message: 'Enter the email address for your account.' });
   }
-  const clientUrl = new URL(process.env.CLIENT_URL || 'http://localhost:5173');
+  const clientUrl = new URL(clientOrigin);
   clientUrl.pathname = '/reset-password';
   clientUrl.search = '';
   clientUrl.hash = '';
@@ -1462,7 +1485,7 @@ app.get('/api/me/referral', requireUser, requireCustomer, asyncRoute(async (req,
   if (setting.error) throw setting.error;
   res.json({
     code: req.user.referralCode || '',
-    inviteUrl: `${process.env.CLIENT_URL || 'http://localhost:5173'}/register?ref=${encodeURIComponent(req.user.referralCode || '')}`,
+    inviteUrl: `${clientOrigin}/register?ref=${encodeURIComponent(req.user.referralCode || '')}`,
     invitedStudents: invites.count || 0,
     rewardPoints: Number(setting.data?.value || 0)
   });
@@ -2251,7 +2274,7 @@ async function verifyPaymentCallback(req, res, next, responseMode) {
       }
     }
     if (responseMode === 'ipn') return res.status(200).send('OK');
-    const clientUrl = new URL('/payment/result?status=success', process.env.CLIENT_URL || 'http://localhost:5173');
+    const clientUrl = new URL('/payment/result?status=success', clientOrigin);
     clientUrl.searchParams.set('order', order.id);
     return res.redirect(303, clientUrl.toString());
   } catch (error) {
@@ -2306,7 +2329,7 @@ async function failPaymentCallback(req, res, next, finalStatus) {
       await publishOrderUpdateToParticipants(order);
       notifyCustomerByEmail(order, 'Your HostelMania payment was not completed', 'The online payment did not complete and the order was cancelled.');
     }
-    const clientUrl = new URL('/payment/result', process.env.CLIENT_URL || 'http://localhost:5173');
+    const clientUrl = new URL('/payment/result', clientOrigin);
     clientUrl.searchParams.set('status', order.payment.status === 'paid' ? 'success' : finalStatus);
     clientUrl.searchParams.set('order', order.id);
     return res.redirect(303, clientUrl.toString());

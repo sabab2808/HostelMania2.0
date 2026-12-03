@@ -19,8 +19,8 @@ Requirements: Node.js 20 or newer and a Supabase project.
 
 1. Copy `.env.example` to `.env` in the repository root (PowerShell: `Copy-Item .env.example .env`).
 2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` using the Supabase project API settings. Keep the secret key backend-only.
-3. Apply `supabase/migrations/20261201173000_hostelmania_schema.sql` to the project's database. For an automated apply, add a scoped Supabase personal access token as `SUPABASE_ACCESS_TOKEN` in `server/.env` with `database_migrations_write` permission, then run `npm run db:migrate`. The token is only used by this one-off server-side migration command; keep it out of client variables and source control. Alternatively, run the migration in the Supabase SQL Editor.
-4. Apply all files in `supabase/migrations` in order. The latest migration enables the new-account 15% offer on its first three orders and owner-controlled admin roles. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment; use the owner email configured by the migration for the master account. The seed command configures that account in Supabase Auth.
+3. Apply all SQL files in `supabase/migrations` in filename order. For an automated apply, add a scoped Supabase personal access token as `SUPABASE_ACCESS_TOKEN` in `server/.env` with `database_migrations_read` and `database_migrations_write` permissions, then run `npm run db:migrate`. The command checks migration history and applies only missing files. Keep the token out of client variables and source control. Alternatively, apply every migration in order in the Supabase SQL Editor.
+4. The latest migration enables the new-account 15% offer on its first three orders and owner-controlled admin roles. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment; use the owner email configured by the migration for the master account. The seed command configures that account in Supabase Auth.
 5. Install packages with `npm install`.
 6. Load the sample restaurant/menu catalog with `npm run seed:catalog`. To also create or update the administrator in Supabase Auth, set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment and run `npm run seed`.
 7. Start the frontend and API with `npm run dev`.
@@ -34,16 +34,16 @@ The seed command is safe to rerun: it upserts the sample categories, restaurants
 
 The repository is configured as a Vercel multi-service project with two services: `client` (the React/Vite app in `client/`) and `server` (the Express API in `server/`). Import the repository root (`./`) and choose **Import multi-service project**. The root `vercel.json` routes `/api/*` publicly to the server service and all other paths to the client service; the client service rewrites browser routes to `index.html`. No service bindings are needed because browser API requests use the public `/api` route and the backend connects directly to Supabase and SSLCOMMERZ.
 
-In the Vercel project settings, add these server environment variables:
+In the Vercel project settings, add these environment variables:
 
 - `NODE_ENV=production`
-- `CLIENT_URL=https://your-domain.example` (the exact deployed site origin, with no trailing path)
 - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY`
+- `CLIENT_URL=https://your-domain.example` (optional override; set it when using a custom domain)
 - `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` if you use the seed/admin workflow
 - `PUBLIC_API_URL=https://your-domain.example` if enabling SSLCOMMERZ callbacks
 - SSLCOMMERZ and SMTP settings only when those integrations are configured
 
-Set `CLIENT_URL` to the production domain configured in Vercel, then add `https://your-domain.example/reset-password` to the Supabase Auth redirect allowlist. The client calls `/api` on the same domain by default; leave `VITE_API_URL` unset for this deployment. Never put server secrets in `VITE_*` variables. Run database migrations and catalog seeding separately from the Vercel build using the documented commands and credentials.
+The backend derives the site origin from Vercel's production or deployment URL when `CLIENT_URL` is unset; same-origin mutations are checked against the incoming Vercel host. If you use a custom domain, set `CLIENT_URL` to that exact origin and add `<CLIENT_URL>/reset-password` to the Supabase Auth redirect allowlist. The client calls `/api` on the same domain by default; leave `VITE_API_URL` unset for this deployment. Never put server secrets in `VITE_*` variables. Apply migrations and seed the catalog separately from the Vercel build.
 
 Vercel functions are stateless and may run on different instances. Order screens therefore refresh every 15 seconds instead of relying on the API's in-memory event stream. Configure a custom domain before enabling payment callbacks, and set `PUBLIC_API_URL` to that exact origin.
 
