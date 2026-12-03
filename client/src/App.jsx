@@ -925,6 +925,7 @@ function CheckoutPage() {
 function OrdersPage() {
   const { user } = useAuth();
   const state = useRemote(() => api('/orders'));
+  const [notifications, setNotifications] = useState([]);
   const [referral, setReferral] = useState(null);
   const [notice, setNotice] = useState('');
   const [searchParams] = useSearchParams();
@@ -935,10 +936,12 @@ function OrdersPage() {
       let update;
       try { update = JSON.parse(event.data); } catch { return; }
       void state.refresh({ silent: true });
+      api('/notifications').then(setNotifications).catch(error => console.error('Could not refresh order notifications:', error));
       if (update.status === 'ready for pickup') setNotice('Your food is ready for pickup. Show the pickup code on your order to the restaurant.');
     });
     return () => events.close();
   }, [user.id]);
+  useEffect(() => { api('/notifications').then(setNotifications).catch(error => console.error('Could not load order notifications:', error)); }, [user.id]);
   useEffect(() => { api('/me/referral').then(setReferral).catch(error => console.error('Could not load referral details:', error)); }, [user.id]);
   useEffect(() => {
     const refreshOrders = () => state.refresh({ silent: true });
@@ -957,7 +960,14 @@ function OrdersPage() {
       setNotice('Thanks for sharing your review.');
     } catch (error) { setNotice(error.message); }
   }
+  async function markNotificationRead(notification) {
+    try {
+      const updated = await api(`/notifications/${notification.id}/read`, { method: 'PATCH' });
+      setNotifications(current => current.map(item => item.id === updated.id ? { ...item, read_at: updated.read_at } : item));
+    } catch (error) { setNotice(error.message); }
+  }
   return <div className="page-shell page-shell-soft"><section className="section-wrap orders-page"><div className="page-title"><span className="eyebrow">GOOD THINGS ARE ON THEIR WAY</span><h1>Your orders.</h1><p>Keep an eye on all the good things you’ve ordered.</p></div>{notice && <div className="success-alert"><Check size={17} /> {notice}<button onClick={() => setNotice('')}><X size={16} /></button></div>}
+    {notifications.length > 0 && <section className="order-notification-list" aria-label="Order notifications"><h2>Order notifications</h2>{notifications.slice(0, 10).map(notification => <article className={`order-notification ${notification.read_at ? '' : 'unread'}`} key={notification.id}><div><b>{notification.title}</b><p>{notification.message}</p><small>{new Date(notification.created_at).toLocaleString()}</small></div>{!notification.read_at && <button className="table-action-link" onClick={() => markNotificationRead(notification)}>Mark read</button>}</article>)}</section>}
     {referral?.code && <div className="referral-card"><div><span className="eyebrow">BRING A FRIEND</span><h3>Your referral code: <b>{referral.code}</b></h3><p>{referral.invitedStudents} student{referral.invitedStudents === 1 ? '' : 's'} joined with your link. {referral.rewardPoints > 0 ? `You earn ${referral.rewardPoints} points when they complete their first order.` : 'Referral rewards are not enabled yet.'}</p></div><button className="button button-outline button-small" onClick={() => navigator.clipboard.writeText(referral.inviteUrl).then(() => setNotice('Referral link copied.')).catch(error => setNotice(`Could not copy the referral link: ${error.message}`))}>Copy invite link</button></div>}
     {state.loading ? <Loading /> : state.error ? <ErrorState error={state.error} retry={state.refresh} /> : state.data?.length ? <div className="orders-list">{state.data.map(order => <OrderCard order={order} key={order._id} onCancel={cancelOrder} onReview={submitReview} />)}</div> : <EmptyState title="No orders just yet" text="Your next great meal is just a few clicks away." action={<Link className="button button-primary" to="/restaurants">Find something good <ArrowRight size={16} /></Link>} />}
   </section></div>;
@@ -1248,10 +1258,15 @@ function OwnerPage() {
   }
 
   async function updateOrderStatus(order, status) {
-    if (status === 'closed' && order.fulfillmentMethod === 'pickup' && !window.confirm(`Confirm the student showed pickup code ${order.pickupCode} and received the order?`)) return;
     setBusy(true); setError('');
     try {
-      await api(`/owner/orders/${order._id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      if (status === 'closed' && order.fulfillmentMethod === 'pickup') {
+        const code = window.prompt('Enter the pickup code shown by the student.');
+        if (code === null) return;
+        await api(`/owner/orders/${order._id}/pickup-handoff`, { method: 'POST', body: JSON.stringify({ code }) });
+      } else {
+        await api(`/owner/orders/${order._id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      }
       setNotice('Order progress updated; the student can see the new status.');
       setOrders(await api('/owner/orders'));
     } catch (err) { setError(err.message); }
@@ -1665,9 +1680,17 @@ function AdminPage() {
     finally { setBusy(false); }
   }
   async function updateOrder(order, status) {
-    if (status === 'closed' && order.fulfillmentMethod === 'pickup' && !window.confirm(`Confirm the student showed pickup code ${order.pickupCode} and received the order?`)) return;
     setBusy(true); setError('');
-    try { await api(`/admin/orders/${order._id}`, { method: 'PATCH', body: JSON.stringify({ status, note: notes[order._id] || '' }) }); setNotice('Order status updated.'); await loadSection(); }
+    try {
+      if (status === 'closed' && order.fulfillmentMethod === 'pickup') {
+        const code = window.prompt('Enter the pickup code shown by the student.');
+        if (code === null) return;
+        await api(`/admin/orders/${order._id}/pickup-handoff`, { method: 'POST', body: JSON.stringify({ code }) });
+      } else {
+        await api(`/admin/orders/${order._id}`, { method: 'PATCH', body: JSON.stringify({ status, note: notes[order._id] || '' }) });
+      }
+      setNotice('Order status updated.'); await loadSection();
+    }
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }

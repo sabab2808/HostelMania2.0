@@ -806,6 +806,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .pickup-code-card > span { color: #69745f; font-size: 9px; font-weight: 800; letter-spacing: .12em; }
 .pickup-code-card > b { color: var(--green); font-size: 24px; letter-spacing: .18em; }
 .pickup-code-card > small { color: #66695f; font-size: 10px; }
+.order-notification-list { margin: 0 0 24px; padding: 16px; border: 1px solid #ece9df; border-radius: 8px; background: #fff; }
+.order-notification-list > h2 { margin: 0 0 10px; font-size: 14px; }
+.order-notification { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 11px 0; border-top: 1px solid #eeece5; }
+.order-notification.unread { border-left: 3px solid var(--green); padding-left: 10px; }
+.order-notification b { font-size: 12px; }
+.order-notification p { margin: 4px 0; color: #66695f; font-size: 11px; line-height: 1.5; }
+.order-notification small { color: #8a897f; font-size: 9px; }
 
 @media (max-width: 600px) {
   .review-controls { align-items: stretch; flex-direction: column; }

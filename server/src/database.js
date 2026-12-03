@@ -13,6 +13,7 @@ export const REQUIRED_TABLE_COLUMNS = Object.freeze([
   ['dishes', 'id,restaurant_id,name,description,ingredients,allergens,dietary_tags,spice_level,modifier_groups,price,image,is_available,created_at,updated_at'],
   ['group_orders', 'id,owner_id,restaurant_id,invite_code,delivery_area,status,participants,expires_at,order_id,created_at,updated_at'],
   ['orders', 'id,user_id,restaurant_id,group_order_id,items,subtotal,total,delivery_fee,discount_amount,welcome_discount_amount,welcome_discount_order_number,welcome_discount_released,promotion_discount_amount,promotion_code,promotion_redemption_released,loyalty_points_redeemed,loyalty_points_earned,loyalty_points_awarded,loyalty_points_refunded,courier_id,courier_location,delivery_area,delivery_address,delivery_city,fulfillment_method,pickup_point,pickup_code,scheduled_for,estimated_ready_at,estimated_delivery_at,status,payment_method,payment_status,gateway_tran_id,gateway_val_id,paid_at,status_history,created_at,updated_at'],
+  ['user_notifications', 'id,user_id,order_id,kind,title,message,read_at,created_at'],
   ['reviews', 'id,user_id,restaurant_id,order_id,rating,comment,created_at,updated_at'],
   ['promotions', 'id,restaurant_id,owner_id,code,discount_type,discount_value,minimum_order,starts_at,ends_at,max_redemptions,redemption_count,is_active,created_at,updated_at'],
   ['review_reports', 'id,review_id,reporter_id,reason,status,admin_note,created_at,updated_at'],

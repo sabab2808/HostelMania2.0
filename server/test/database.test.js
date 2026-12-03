@@ -45,6 +45,7 @@ test('database health checks all application columns and required read-only RPCs
   assert.deepEqual(client.selected.find(([table]) => table === 'shopping_carts'), REQUIRED_TABLE_COLUMNS.find(([table]) => table === 'shopping_carts'));
   assert.deepEqual(client.selected.find(([table]) => table === 'platform_settings'), REQUIRED_TABLE_COLUMNS.find(([table]) => table === 'platform_settings'));
   assert.match(client.selected.find(([table]) => table === 'orders')[1], /pickup_code/);
+  assert.deepEqual(client.selected.find(([table]) => table === 'user_notifications'), REQUIRED_TABLE_COLUMNS.find(([table]) => table === 'user_notifications'));
   assert.deepEqual(client.calledRpcs, REQUIRED_READ_ONLY_RPCS);
   assert.equal(isDatabaseReady(), true);
   await disconnectDatabase();

@@ -8,6 +8,7 @@ import { profileFromRow, publicUser, requireAdmin, requireCustomer, requireResta
 import { publishOrderUpdate, streamOrderEvents } from './orderEvents.js';
 import { isEmailConfigured, sendOrderEmail, sendPasswordResetEmail } from './notifications.js';
 import { checkDatabaseConnection, getLastDatabaseIssue, isDatabaseReady } from './database.js';
+import { pickupHandoffIssue } from './orderWorkflow.js';
 import { createSslCommerzSession, getSslCommerzConfig, matchesSslCommerzPayment, PaymentGatewayError, validateSslCommerzPayment } from './sslcommerz.js';
 import { createSupabaseAuthClient, getSupabaseAdmin } from '../supabase.js';
 
@@ -308,6 +309,7 @@ app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 app.use(cookieParser());
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false });
+const pickupHandoffLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false });
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/password-reset', authLimiter);
@@ -336,11 +338,11 @@ app.get('/api/payments/availability', (req, res, next) => {
 app.use('/api', asyncRoute(async (req, res, next) => {
   const path = req.path;
   if (path === '/health' || path === '/payments/availability' || path === '/auth/logout') return next();
-  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|cart(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty(?:\/|$)|welcome-offer$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
+  const usesDatabase = /^\/(?:auth\/(?:register|login|me)|me(?:\/|$)|cart(?:\/|$)|categories(?:\/|$)|dishes(?:\/|$)|areas$|restaurants(?:\/|$)|orders(?:\/|$)|notifications(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|promotions(?:\/|$)|loyalty(?:\/|$)|welcome-offer$|owner(?:\/|$)|admin(?:\/|$)|payments\/sslcommerz(?:\/|$))/.test(path);
   if (!usesDatabase) return next();
   if (/^\/payments\/sslcommerz\/(?:success|fail|cancel|ipn)$/.test(path) && !cleanString(req.body?.tran_id)) return next();
 
-  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|cart(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty(?:\/|$)|welcome-offer$)/.test(path);
+  const requiresAuthentication = /^\/(?:auth\/me|me(?:\/|$)|cart(?:\/|$)|admin(?:\/|$)|owner(?:\/|$)|orders(?:\/|$)|notifications(?:\/|$)|group-orders(?:\/|$)|reviews(?:\/|$)|loyalty(?:\/|$)|welcome-offer$)/.test(path);
   if (requiresAuthentication && !req.cookies?.hostelmania_access && !req.cookies?.hostelmania_refresh) return next();
   if (!isDatabaseReady() && !await checkDatabaseConnection()) {
     return res.status(503).json({ message: 'The service is temporarily unavailable while the database reconnects. Please try again shortly.' });
@@ -416,7 +418,7 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
     .in('id', [...quantities.keys()])
     .eq('is_available', true);
   if (dishError) throw dishError;
-  const dishes = dishRows.map(mapDish);
+  const dishes = dishRows.map(row => mapDish(row));
   if (dishes.length !== quantities.size) {
     throw new PaymentGatewayError('One or more dishes are no longer available. Refresh your cart and try again.', 400);
   }
@@ -650,6 +652,7 @@ async function createOrderForUser(user, body, method, groupOrderId = null) {
     }
     throw error;
   }
+  await saveOrderNotification(order, 'order_received', 'Order received', 'Your order has been received and the restaurant will prepare it shortly.');
   try {
     await publishOrderUpdateToParticipants(order);
   } catch (error) {
@@ -677,6 +680,11 @@ async function publishOrderUpdateToParticipants(order, additionalUserIds = [], o
     groupParticipants = (group?.participants || []).map(participant => participant.user);
   }
   publishOrderUpdate(order.user, order, [order.courier, restaurant?.owner_id, ...groupParticipants, ...additionalUserIds], options);
+}
+
+async function publishOrderUpdateSafely(order) {
+  try { await publishOrderUpdateToParticipants(order); }
+  catch (error) { console.error(`Could not publish an update for order ${order.id}:`, error.code || error.name); }
 }
 
 async function refundRedeemedPoints(order) {
@@ -847,6 +855,45 @@ function notifyCustomerByEmail(order, subject, detail) {
     })
     .catch(error => console.error(`Could not send order email for ${order.id}:`, error.message));
 }
+
+async function saveOrderNotification(order, kind, title, message) {
+  try {
+    const { error } = await getSupabaseAdmin().from('user_notifications').insert({
+      user_id: order.user,
+      order_id: order.id,
+      kind,
+      title,
+      message
+    });
+    if (error) console.error(`Could not save notification for order ${order.id}:`, error.code || error.name);
+  } catch (error) {
+    console.error(`Could not save notification for order ${order.id}:`, error.code || error.name);
+  }
+}
+
+app.get('/api/notifications', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  const { data, error } = await getSupabaseAdmin().from('user_notifications')
+    .select('id,order_id,kind,title,message,read_at,created_at')
+    .eq('user_id', req.user.id)
+    .order('created_at', { ascending: false })
+    .limit(30);
+  if (error) throw error;
+  res.json(data || []);
+}));
+
+app.patch('/api/notifications/:id/read', requireUser, requireCustomer, asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid notification id.' });
+  const { data, error } = await getSupabaseAdmin().from('user_notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', req.params.id)
+    .eq('user_id', req.user.id)
+    .is('read_at', null)
+    .select('id,read_at')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return res.status(404).json({ message: 'Notification not found.' });
+  res.json(data);
+}));
 
 app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const username = cleanString(req.body.username).toLowerCase();
@@ -1232,7 +1279,7 @@ app.get('/api/restaurants/:id/dishes', asyncRoute(async (req, res) => {
     .eq('is_available', true)
     .order('name', { ascending: true });
   if (error) throw error;
-  res.json(dishes.map(mapDish));
+  res.json(dishes.map(row => mapDish(row)));
 }));
 
 app.get('/api/orders/events', requireUser, requireCustomer, streamOrderEvents);
@@ -1984,7 +2031,7 @@ app.get('/api/owner/restaurants/:id/dishes', asyncRoute(async (req, res) => {
     .eq('restaurant_id', restaurant.id)
     .order('name', { ascending: true });
   if (error) throw error;
-  res.json(dishes.map(mapDish));
+  res.json(dishes.map(row => mapDish(row)));
 }));
 
 app.post('/api/owner/dishes', asyncRoute(async (req, res) => {
@@ -2162,6 +2209,9 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
   if ((status === 'out for delivery' && order.fulfillmentMethod === 'pickup') || (status === 'ready for pickup' && order.fulfillmentMethod !== 'pickup')) {
     return res.status(409).json({ message: 'Choose the status that matches this order’s delivery or pickup method.' });
   }
+  if (status === 'closed' && order.fulfillmentMethod === 'pickup') {
+    return res.status(409).json({ message: 'Enter the student’s pickup code to confirm this handoff.' });
+  }
   if (['out for delivery', 'ready for pickup', 'closed'].includes(status) && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be dispatched or delivered until the payment is verified.' });
   }
@@ -2211,7 +2261,6 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
     await releaseWelcomeDiscountOrder(updatedOrder);
     await releaseRewardCoupon(updatedOrder);
   }
-  await publishOrderUpdateToParticipants(updatedOrder);
   const detail = {
     'in process': 'The restaurant accepted your order and is preparing it.',
     'out for delivery': 'Your restaurant has sent your order out for delivery.',
@@ -2219,7 +2268,12 @@ app.patch('/api/owner/orders/:id/status', asyncRoute(async (req, res) => {
     closed: updatedOrder.fulfillmentMethod === 'pickup' ? 'Your order has been handed over at the restaurant.' : 'Your order has been delivered.',
     rejected: 'The restaurant could not complete your order.'
   }[status] || 'Your order status was updated.';
-  if (previousStatus !== status) notifyCustomerByEmail(updatedOrder, status === 'ready for pickup' ? 'Your HostelMania food is ready for pickup' : 'Your HostelMania order status changed', detail);
+  if (previousStatus !== status) {
+    const kind = status === 'ready for pickup' ? 'ready_for_pickup' : 'order_status';
+    await saveOrderNotification(updatedOrder, kind, status === 'ready for pickup' ? 'Your food is ready for pickup' : 'Your order was updated', detail);
+    notifyCustomerByEmail(updatedOrder, status === 'ready for pickup' ? 'Your HostelMania food is ready for pickup' : 'Your HostelMania order status changed', detail);
+  }
+  await publishOrderUpdateSafely(updatedOrder);
   res.json(updatedOrder);
 }));
 
@@ -2245,8 +2299,10 @@ async function confirmCodPaymentReceived(orderId, ownerId = null) {
   if (updateError) throw updateError;
   if (!updated) return { error: 'changed' };
   const order = mapOrder(updated);
-  await publishOrderUpdateToParticipants(order);
-  notifyCustomerByEmail(order, 'Cash received for your HostelMania order', `Cash on delivery payment of ৳${Number(order.total).toFixed(2)} has been recorded as received.`);
+  const message = `Cash on delivery payment of ৳${Number(order.total).toFixed(2)} has been recorded as received.`;
+  await saveOrderNotification(order, 'payment_received', 'Cash payment received', message);
+  await publishOrderUpdateSafely(order);
+  notifyCustomerByEmail(order, 'Cash received for your HostelMania order', message);
   return { order };
 }
 
@@ -2260,9 +2316,60 @@ app.patch('/api/owner/orders/:id/cod-payment', asyncRoute(async (req, res) => {
   return res.json(result.order);
 }));
 
+async function confirmPickupHandoff(orderId, suppliedCode, ownerId = null) {
+  const client = getSupabaseAdmin();
+  const { data: row, error } = await client.from('orders').select('*').eq('id', orderId).maybeSingle();
+  if (error) throw error;
+  if (!row) return { error: 'not_found' };
+  if (ownerId) {
+    const { data: restaurant, error: restaurantError } = await client.from('restaurants')
+      .select('id').eq('id', row.restaurant_id).eq('owner_id', ownerId).maybeSingle();
+    if (restaurantError) throw restaurantError;
+    if (!restaurant) return { error: 'not_found' };
+  }
+  const code = cleanString(suppliedCode).toUpperCase();
+  if (row.fulfillment_method === 'pickup' && row.status === 'closed' && row.payment_status === 'paid' && code && code === row.pickup_code) {
+    return { order: mapOrder(row), alreadyComplete: true };
+  }
+  const handoffIssue = pickupHandoffIssue(row, code);
+  if (handoffIssue) return { error: handoffIssue };
+  const statusHistory = [...(Array.isArray(row.status_history) ? row.status_history : []), {
+    status: 'closed', note: 'Pickup code verified and order handed over.', changedAt: new Date().toISOString()
+  }];
+  const { data: updated, error: updateError } = await client.from('orders')
+    .update({ status: 'closed', status_history: statusHistory })
+    .eq('id', row.id).eq('status', 'ready for pickup').eq('fulfillment_method', 'pickup')
+    .eq('pickup_code', code).eq('payment_status', 'paid')
+    .select('*').maybeSingle();
+  if (updateError) throw updateError;
+  if (!updated) return { error: 'changed' };
+  const order = mapOrder(updated);
+  await awardLoyaltyPoints(order);
+  await awardReferralReward(order);
+  await consumeRewardCoupon(order);
+  const message = 'Your pickup code was verified and your order was handed over.';
+  await saveOrderNotification(order, 'order_status', 'Order collected', message);
+  await publishOrderUpdateSafely(order);
+  notifyCustomerByEmail(order, 'Your HostelMania order was collected', message);
+  return { order };
+}
+
+app.post('/api/owner/orders/:id/pickup-handoff', pickupHandoffLimiter, asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const result = await confirmPickupHandoff(req.params.id, req.body.code, req.user.id);
+  if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
+  if (result.error === 'not_pickup') return res.status(409).json({ message: 'This order is not a pickup order.' });
+  if (result.error === 'not_ready') return res.status(409).json({ message: 'This order is not ready for pickup.' });
+  if (result.error === 'invalid_code') return res.status(400).json({ message: 'That pickup code does not match this order.' });
+  if (result.error === 'payment_required') return res.status(409).json({ message: 'Record payment before completing the pickup handoff.' });
+  if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
+  return res.json(result.order);
+}));
+
 app.post('/api/orders', requireUser, requireCustomer, asyncRoute(async (req, res) => {
   const order = await createOrderForUser(req.user, req.body, 'cod');
-  notifyCustomerByEmail(order, 'We received your HostelMania order', 'Your order has been received and the restaurant will prepare it shortly.');
+  const message = 'Your order has been received and the restaurant will prepare it shortly.';
+  notifyCustomerByEmail(order, 'We received your HostelMania order', message);
   return res.status(201).json(order);
 }));
 
@@ -2338,7 +2445,8 @@ async function verifyPaymentCallback(req, res, next, responseMode) {
       if (updateError) throw updateError;
       if (updatedRow) {
         const updated = mapOrder(updatedRow);
-        await publishOrderUpdateToParticipants(updated);
+        await saveOrderNotification(updated, 'payment_received', 'Payment received', 'Your online payment was verified successfully.');
+        await publishOrderUpdateSafely(updated);
         notifyCustomerByEmail(updated, 'Payment received for your HostelMania order', 'Your online payment was verified successfully.');
       }
     }
@@ -2395,7 +2503,8 @@ async function failPaymentCallback(req, res, next, finalStatus) {
       await releasePromotionRedemption(order);
       await releaseWelcomeDiscountOrder(order);
       await releaseRewardCoupon(order);
-      await publishOrderUpdateToParticipants(order);
+      await saveOrderNotification(order, 'order_status', 'Payment not completed', 'The online payment did not complete and the order was cancelled.');
+      await publishOrderUpdateSafely(order);
       notifyCustomerByEmail(order, 'Your HostelMania payment was not completed', 'The online payment did not complete and the order was cancelled.');
     }
     const clientUrl = new URL('/payment/result', clientOrigin);
@@ -2476,8 +2585,10 @@ app.patch('/api/orders/:id/cancel', requireUser, requireCustomer, asyncRoute(asy
   await releasePromotionRedemption(updatedOrder);
   await releaseWelcomeDiscountOrder(updatedOrder);
   await releaseRewardCoupon(updatedOrder);
-  await publishOrderUpdateToParticipants(updatedOrder);
-  notifyCustomerByEmail(updatedOrder, 'Your HostelMania order was cancelled', 'Your order was cancelled and any reserved reward points were restored.');
+  const message = 'Your order was cancelled and any reserved reward points were restored.';
+  await saveOrderNotification(updatedOrder, 'order_status', 'Order cancelled', message);
+  await publishOrderUpdateSafely(updatedOrder);
+  notifyCustomerByEmail(updatedOrder, 'Your HostelMania order was cancelled', message);
   return res.json(updatedOrder);
 }));
 
@@ -2922,6 +3033,9 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
   if ((status === 'out for delivery' && order.fulfillmentMethod === 'pickup') || (status === 'ready for pickup' && order.fulfillmentMethod !== 'pickup')) {
     return res.status(409).json({ message: 'Choose the status that matches this order’s delivery or pickup method.' });
   }
+  if (status === 'closed' && order.fulfillmentMethod === 'pickup') {
+    return res.status(409).json({ message: 'Enter the student’s pickup code to confirm this handoff.' });
+  }
   if (status === 'ready for pickup' && order.payment.method === 'sslcommerz' && order.payment.status !== 'paid') {
     return res.status(409).json({ message: 'An online-payment order cannot be marked ready until payment is verified.' });
   }
@@ -2959,7 +3073,6 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
     await releaseWelcomeDiscountOrder(updatedOrder);
     await releaseRewardCoupon(updatedOrder);
   }
-  await publishOrderUpdateToParticipants(updatedOrder);
   if (previousStatus !== status) {
     const message = {
       'in process': 'The restaurant accepted your order and is preparing it.',
@@ -2968,8 +3081,11 @@ app.patch('/api/admin/orders/:id', asyncRoute(async (req, res) => {
       closed: updatedOrder.fulfillmentMethod === 'pickup' ? 'Your order has been handed over at the restaurant.' : 'Your order has been delivered.',
       rejected: 'Your order was cancelled.'
     }[status] || 'Your order status was updated.';
+    const kind = status === 'ready for pickup' ? 'ready_for_pickup' : 'order_status';
+    await saveOrderNotification(updatedOrder, kind, status === 'ready for pickup' ? 'Your food is ready for pickup' : 'Your order was updated', message);
     notifyCustomerByEmail(updatedOrder, status === 'ready for pickup' ? 'Your HostelMania food is ready for pickup' : 'Your HostelMania order status changed', message);
   }
+  await publishOrderUpdateSafely(updatedOrder);
   return res.json(updatedOrder);
 }));
 app.patch('/api/admin/orders/:id/cod-payment', asyncRoute(async (req, res) => {
@@ -2978,6 +3094,17 @@ app.patch('/api/admin/orders/:id/cod-payment', asyncRoute(async (req, res) => {
   if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
   if (result.error === 'not_cod') return res.status(409).json({ message: 'This order does not use cash on delivery.' });
   if (result.error === 'not_collectible') return res.status(409).json({ message: 'Cash can be recorded when the order is ready for pickup or out for delivery.' });
+  if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
+  return res.json(result.order);
+}));
+app.post('/api/admin/orders/:id/pickup-handoff', pickupHandoffLimiter, asyncRoute(async (req, res) => {
+  if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid order id.' });
+  const result = await confirmPickupHandoff(req.params.id, req.body.code);
+  if (result.error === 'not_found') return res.status(404).json({ message: 'Order not found.' });
+  if (result.error === 'not_pickup') return res.status(409).json({ message: 'This order is not a pickup order.' });
+  if (result.error === 'not_ready') return res.status(409).json({ message: 'This order is not ready for pickup.' });
+  if (result.error === 'invalid_code') return res.status(400).json({ message: 'That pickup code does not match this order.' });
+  if (result.error === 'payment_required') return res.status(409).json({ message: 'Record payment before completing the pickup handoff.' });
   if (result.error === 'changed') return res.status(409).json({ message: 'This order changed at the same time. Refresh and try again.' });
   return res.json(result.order);
 }));

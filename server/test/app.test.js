@@ -140,6 +140,19 @@ test('owner workspace requires a signed-in account', async () => {
   });
 });
 
+test('notification and pickup handoff actions require signed-in users', async () => {
+  await withServer(async baseUrl => {
+    const notificationResponse = await fetch(`${baseUrl}/api/notifications`);
+    const handoffResponse = await fetch(`${baseUrl}/api/owner/orders/00000000-0000-4000-8000-000000000001/pickup-handoff`, {
+      method: 'POST',
+      headers: { Origin: process.env.CLIENT_URL, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'C0FFEE1234' })
+    });
+    assert.equal(notificationResponse.status, 401);
+    assert.equal(handoffResponse.status, 401);
+  });
+});
+
 test('cart endpoints require a signed-in student account', async () => {
   await withServer(async baseUrl => {
     const requests = [

@@ -53,16 +53,19 @@ const appliedMigrations = await response.json();
 const appliedVersions = new Set(Array.isArray(appliedMigrations)
   ? appliedMigrations.map(migration => String(migration.version || ''))
   : []);
+const appliedNames = new Set(Array.isArray(appliedMigrations)
+  ? appliedMigrations.map(migration => String(migration.name || ''))
+  : []);
 
 for (const file of files) {
   const version = file.match(/^(\d+)_/)?.[1];
   if (!version) continue;
-  if (appliedVersions.has(version)) {
+  const name = path.basename(file, '.sql');
+  if (appliedVersions.has(version) || appliedNames.has(name)) {
     console.log(`Skipping already applied migration ${file}.`);
     continue;
   }
 
-  const name = path.basename(file, '.sql');
   const query = await fs.readFile(path.join(migrationDirectory, file), 'utf8');
   try {
     response = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/database/migrations`, {
