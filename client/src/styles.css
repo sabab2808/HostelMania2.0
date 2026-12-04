@@ -18,7 +18,7 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; overflow-x: clip; }
 body { margin: 0; min-width: 320px; background: var(--paper); }
 body, button, input, textarea, select { font-family: "DM Sans", sans-serif; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -721,7 +721,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .admin-layout { grid-template-columns: 1fr; }
   .admin-sidebar { position: sticky; z-index: 10; top: 0; height: auto; padding: 9px 12px; }
   .admin-sidebar .brand { margin: 0 4px 8px; }
-  .admin-sidebar nav { overflow-x: auto; flex-direction: row; gap: 4px; padding-bottom: 1px; }
+  .admin-sidebar nav { overflow: visible; flex-direction: row; flex-wrap: wrap; gap: 4px; padding-bottom: 1px; }
   .admin-sidebar nav button { flex: 0 0 auto; min-height: 34px; padding: 0 9px; font-size: 8px; }
   .admin-sidebar nav button svg { width: 14px; }
   .admin-nav-label, .sidebar-bottom { display: none; }

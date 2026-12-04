@@ -1,83 +1,225 @@
-# HostelMania
+<div align="center">
+  <img src="client/public/icons/hostelmania.svg" alt="HostelMania mark" width="82" />
+  <h1>HostelMania</h1>
+  <p><strong>Good food, good mood.</strong><br />A neighborhood food marketplace made for hostel life.</p>
+  <p>
+    <img src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=20232A" alt="React 18" />
+    <img src="https://img.shields.io/badge/Node.js-20%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 20 or newer" />
+    <img src="https://img.shields.io/badge/Database-Supabase-3FCF8E?logo=supabase&logoColor=white" alt="Supabase" />
+    <img src="https://img.shields.io/badge/Payments-SSLCOMMERZ-7137C8" alt="Optional SSLCOMMERZ payments" />
+    <img src="https://img.shields.io/badge/PWA-Installable-5A45FF?logo=pwa&logoColor=white" alt="Installable progressive web app" />
+  </p>
+</div>
 
-HostelMania is a food-ordering marketplace for hostel students. Students discover published restaurants by hostel or neighborhood, restaurant owners manage their own menus and orders, and administrators manage the whole platform. The application uses a React frontend backed by a Node.js/Express API and Supabase. The running application lives in `client/` and `server/`.
+<br />
 
-## Architecture and data
+> **The short version:** Students find food that serves their hostel, order for delivery or pickup, and follow progress. Restaurant owners run their kitchen from a dedicated workspace. Administrators keep the marketplace organized.
 
-- **Frontend:** React 18, Vite, and React Router in `client/`.
-- **Backend:** Node.js 20+ and Express in `server/`. It uses the Supabase service key for trusted server-side database/Auth operations and the publishable key for user authentication; both are backend-only in this application.
-- **Database and authentication:** Supabase Postgres and Supabase Auth. `supabase/migrations/20261201173000_hostelmania_schema.sql` defines the application tables, indexes, constraints, RPC functions, and auth profile trigger. Passwords are stored and verified only by Supabase Auth; the application does not store password hashes.
-- **Persistent tables:** `users`, `categories`, `restaurants`, `dishes`, `orders`, `reviews`, `promotions`, `review_reports`, `meal_bundles`, `group_orders`, `platform_settings`, `restaurant_favorites`, and `shopping_carts`. User profiles store referral codes and loyalty balances; restaurants store ownership, service areas, publication and verification state, and operating settings. Orders store item snapshots, payment, loyalty, and status history.
-- **Starter catalog:** `shared/catalog.js` contains the starter restaurant/menu data used by the seed command. If public catalog requests fail because the database is unavailable, the client displays it as a clearly labeled, browse-only preview; ordering remains disabled until database-backed records are available. The starter data has no service-area assignments, so none are invented; owners/admins can add those later. The seed script upserts the starter catalog and configured admin; it does not delete existing records.
-- **Browser storage:** Guest carts remain in `localStorage` until sign-in; signed-in student carts are stored in Supabase. The language preference remains in browser storage.
+## 🍽️ The product at a glance
 
-The backend exposes `/api/health`, `/api/auth/*`, catalog and service-area routes (`/api/categories`, `/api/areas`, `/api/restaurants/*`, `/api/dishes/popular`), student order/payment/review/referral/favorites routes, owner routes under `/api/owner/*`, and administrator routes under `/api/admin/*`. Available marketplace workflows include group ordering, scheduled orders, pickup points, dietary/allergen labels, student favorites, owner-created promotions, loyalty and configurable referral rewards, owner sales summaries, restaurant verification, and review reports. Restaurant owners can manage profiles, menus, orders, and promotions; owner-created restaurants require administrator approval before publication. Students choose a hostel/neighborhood manually; no GPS or external geocoding is used. `GET /api/health` returns HTTP 200 with `{ "status": "ok", "backend": "ok", "database": "connected" }` when the required Supabase tables respond, or HTTP 503 with `{ "status": "degraded", "backend": "ok", "database": "disconnected" }` otherwise. The API remains available in degraded mode if the initial database connection fails. Password recovery uses Supabase Auth email links; add `<CLIENT_URL>/reset-password` to the Supabase Auth redirect allowlist. The language switch currently translates selected shared labels rather than every page, and the PWA service worker does not yet provide server-driven push notifications. Meal bundles can be listed and managed by owners but do not yet have a purchase/redemption flow.
+HostelMania brings students and local kitchens together in one simple ordering flow. People can browse restaurants by hostel or neighborhood, compare menus and delivery details, then place an individual or group order. Owners manage their restaurant, menu, availability, promotions, and incoming orders. Admins oversee the wider marketplace.
 
-## Run locally
+```mermaid
+flowchart LR
+    S[🎓 Student] -->|Find food · order · review| M((HostelMania))
+    O[🍳 Restaurant owner] -->|Manage kitchen · menu · orders| M
+    A[🛠️ Administrator] -->|Review · organize · support| M
+    M --> W[⚛️ React web app]
+    W --> API[🟩 Express API]
+    API --> DB[(🟢 Supabase Auth + Postgres)]
+    API -. optional .-> PAY[💳 SSLCOMMERZ hosted checkout]
+    API -. optional .-> MAIL[✉️ SMTP email]
+    classDef people fill:#f8ece5,stroke:#e2744e,color:#252a22
+    classDef core fill:#eaf0e5,stroke:#536f4e,color:#252a22
+    class S,O,A people
+    class M,W,API,DB core
+```
 
-Requirements: Node.js 20 or newer and a Supabase project.
+### Three workspaces, one marketplace
 
-1. Copy `.env.example` to `.env` in the repository root (PowerShell: `Copy-Item .env.example .env`).
-2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` using the Supabase project API settings. Keep the secret key backend-only.
-3. Apply all SQL files in `supabase/migrations` in filename order. For an automated apply, add a scoped Supabase personal access token as `SUPABASE_ACCESS_TOKEN` in `server/.env` with `database_migrations_read` and `database_migrations_write` permissions, then run `npm run db:migrate`. The command checks migration history and applies only missing files. Keep the token out of client variables and source control. Alternatively, apply every migration in order in the Supabase SQL Editor.
-4. The latest migration enables the new-account 15% offer on its first three orders and owner-controlled admin roles. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment; use the owner email configured by the migration for the master account. The seed command configures that account in Supabase Auth.
-5. Install packages with `npm install`.
-6. Load the sample restaurant/menu catalog with `npm run seed:catalog`. To also create or update the administrator in Supabase Auth, set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment and run `npm run seed`.
-7. Start the frontend and API with `npm run dev`.
-8. Open `http://localhost:5173`. Students register at `/register`; restaurant owners register at `/owner/register`; the administrator sign-in is at `/admin/login`.
+| 🎓 Students | 🍳 Restaurant owners | 🛠️ Administrators |
+| --- | --- | --- |
+| Discover restaurants by service area, cuisine, and search | Create a restaurant and submit it for review | Manage restaurants, categories, menu items, and accounts |
+| Browse menus with dietary and allergen details | Set menus, prices, service areas, pickup points, and hours | Approve or reject owner restaurant submissions |
+| Save favorites, use promotions, and manage a persistent cart | Receive orders and move them through preparation and handoff | Review order activity, reports, and referral reward settings |
+| Choose delivery or pickup; schedule or join a group order | Create promotions and review sales insights | See a platform overview and resolve review reports |
+| Track orders, earn loyalty points, and review completed meals | Manage more than one restaurant from the owner workspace | Keep the marketplace catalog and community in good shape |
 
-The server loads the root `.env` file and `server/.env`. Both are Git-ignored; prefer the root `.env` for local configuration. In deployment, set variables in the backend service's secret/environment settings instead. Never put `SUPABASE_SECRET_KEY`, the admin password, or other server secrets in a `VITE_*` variable or expose them to the client.
+### A typical order
 
-The seed command is safe to rerun: it upserts the sample categories, restaurants, and dishes and configures the administrator in Supabase Auth. It does not import old customer/admin accounts. Until the migration is applied and the catalog is seeded, API-backed workflows remain unavailable; the client may show a clearly labeled browse-only catalog preview.
+```mermaid
+sequenceDiagram
+    actor Student
+    participant App as HostelMania
+    participant Kitchen as Restaurant
+    participant Pay as Payment provider
+    Student->>App: Choose a service area and add menu items
+    Student->>App: Select delivery or pickup, then place order
+    opt Online payment is configured
+        App->>Pay: Start hosted checkout
+        Pay-->>App: Confirm payment server to server
+    end
+    App->>Kitchen: Send the order to the owner workspace
+    Kitchen-->>App: Update preparation and handoff status
+    App-->>Student: Show order progress and notifications
+    Student->>App: Review after completion
+```
 
-## Vercel deployment
+## 🎨 Visual design
 
-The repository is configured as a Vercel multi-service project with two services: `client` (the React/Vite app in `client/`) and `server` (the Express API in `server/`). Import the repository root (`./`) and choose **Import multi-service project**. The root `vercel.json` routes `/api/*` publicly to the server service and all other paths to the client service; the client service rewrites browser routes to `index.html`. No service bindings are needed because browser API requests use the public `/api` route and the backend connects directly to Supabase and SSLCOMMERZ.
+The interface aims for a warm, calm feel that stays readable while someone is hungry and ordering from a phone.
 
-In the Vercel project settings, add these environment variables:
+| Color | Use | Hex |
+| --- | --- | --- |
+| 🟩 Sage green | Navigation, primary actions, kitchen identity | `#304a35` |
+| 🟧 Warm orange | Highlights, active details, small moments of energy | `#e2744e` |
+| 🟨 Soft yellow | Rewards and supporting accents | `#f0c77a` |
+| ⬜ Warm paper | Main page background and breathing room | `#f8f6f1` |
 
-- `NODE_ENV=production`
-- `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY`
-- `CLIENT_URL=https://your-domain.example` (optional override; set it when using a custom domain)
-- `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` if you use the seed/admin workflow
-- `PUBLIC_API_URL=https://your-domain.example` if enabling SSLCOMMERZ callbacks
-- SSLCOMMERZ and SMTP settings only when those integrations are configured
+**Type:** DM Sans for practical interface text, paired with Playfair Display for expressive headings. **Layout:** editorial restaurant cards, clear food photography, rounded controls, compact admin tables, and responsive grids. On narrow screens, the content reflows for touch and admin tables remain contained in their own scroll area.
 
-The backend derives the site origin from Vercel's production or deployment URL when `CLIENT_URL` is unset; same-origin mutations are checked against the incoming Vercel host. If you use a custom domain, set `CLIENT_URL` to that exact origin and add `<CLIENT_URL>/reset-password` to the Supabase Auth redirect allowlist. The client calls `/api` on the same domain by default; leave `VITE_API_URL` unset for this deployment. Never put server secrets in `VITE_*` variables. Apply migrations and seed the catalog separately from the Vercel build.
+## ✨ What you can do
 
-Vercel functions are stateless and may run on different instances. Order screens therefore refresh every 15 seconds instead of relying on the API's in-memory event stream. Configure a custom domain before enabling payment callbacks, and set `PUBLIC_API_URL` to that exact origin.
+- **Find the right kitchen:** browse published restaurants, search and filter the catalog, choose a hostel/neighborhood, and view delivery or pickup details.
+- **Order your way:** add menu items to a guest or saved cart, schedule an order, organize a group order, and choose delivery or restaurant pickup.
+- **Save and earn:** favorite restaurants, apply restaurant promotions, collect loyalty points, and use the new-customer offer when eligible.
+- **Run a kitchen:** manage restaurant details, service areas, pickup points, menu availability, orders, promotions, and sales insights.
+- **Keep the marketplace healthy:** review restaurant submissions, manage catalog records and accounts, moderate review reports, and configure referral rewards.
+- **Use it on the go:** the client is an installable PWA and caches selected static assets. Order updates refresh periodically; server-driven push notifications are not implemented.
 
-## Build and production configuration
+> **Current scope:** Meal bundles can be managed by owners but do not yet have a purchase/redemption flow. Bengali translation currently covers selected shared labels rather than every screen. These are known opportunities for future work.
 
-- `npm run build` creates the static React build in `client/dist/`.
-- `npm test` runs the server API tests; `npm run build` verifies the client production build.
-- `npm run dev` starts the Vite frontend and API; `npm start --workspace server` starts only the API in production.
-- For hosting outside Vercel, deploy the client as a static site and the API as a Node service. Set `VITE_API_URL` at client build time to the API origin.
-- Set `CLIENT_URL` on the API to the exact client origin. For cookie-based sign-in, serve the client and API on the same site (for example, `www.example.com` and `api.example.com`) and use HTTPS in production.
-- Set `PUBLIC_API_URL` to the public API origin used for payment callbacks. Add `<CLIENT_URL>/reset-password` to Supabase Auth's allowed redirect URLs for password recovery.
-- Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` as backend service secrets; never publish them in frontend environment variables.
-- The starter catalog image files are served as part of the client at `/restaurant-images/` and `/dish-images/`.
+## 🧭 Routes and workflows
 
-## Online payments and premium ordering
+| Route | Purpose |
+| --- | --- |
+| `/` | Marketplace home and featured kitchens |
+| `/restaurants` | Search and browse restaurants |
+| `/restaurants/:id` | Restaurant information and menu |
+| `/cart` → `/checkout` | Review the cart and place an order |
+| `/orders` | Student order history and progress |
+| `/profile` | Account details, welcome offer, and order history |
+| `/group/:code` | Join a group order |
+| `/owner/register` → `/owner` | Register as an owner and manage restaurant operations |
+| `/admin/login` → `/admin` | Sign in to the administration workspace |
 
-Cash on delivery is always available. COD orders stay pending payment until the restaurant records cash received at handoff; an order cannot be marked delivered before collection is recorded. Optional online checkout uses SSLCOMMERZ's hosted payment page, so payment credentials stay on the API and card details are handled by the provider. Configure these backend-only environment variables:
+Students choose their service area manually; the app does not use GPS or external geocoding. Owner-created restaurants require administrator approval before they appear to students.
 
-- `SSLCOMMERZ_MODE=sandbox` or `live`
-- `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` from your merchant account
-- `PUBLIC_API_URL`, the public API origin that receives the provider's success/failure/cancel and IPN callbacks
+## 🧱 How it is built
 
-The callback URL must be publicly reachable; use a secure HTTPS tunnel for sandbox testing and HTTPS in production. Keep `CLIENT_URL` set to the frontend origin. The integration checks the provider's server-side validation result, transaction ID, amount, and BDT currency before marking an order paid. Hosted checkout currently enforces the provider's documented ৳10–৳500,000 transaction range. Do not put merchant credentials in Vite/client variables or commit them.
+| Layer | Tools | Location |
+| --- | --- | --- |
+| Web client | React 18, Vite, React Router, Lucide icons | `client/` |
+| API | Node.js 20+, Express | `server/` |
+| Data and identity | Supabase Postgres and Supabase Auth | `supabase/migrations/` |
+| Shared starter catalog | JavaScript catalog used by the seed script | `shared/catalog.js` |
+| Hosting setup | Vercel multi-service routing | `vercel.json` |
 
-The actual wallet/card options are controlled by SSLCOMMERZ and the channels enabled for your merchant account. bKash/Nagad availability must be confirmed with your provider before launch; this application does not implement a separate direct bKash or Nagad merchant API. Keep sandbox mode until the merchant account and callback flow have been tested end-to-end. Checkout keeps online payment disabled until these backend settings are valid.
+```text
+HostelMania/
+├── client/                 React application and public assets
+├── server/                 Express API, auth, payments, and email
+├── shared/                 Starter restaurant and menu catalog
+├── supabase/migrations/    Database schema and functions
+├── package.json            Workspace commands
+└── vercel.json             Client/API routing configuration
+```
 
-Delivered orders can be reviewed once per order. Customers earn 1 point per ৳100 on delivery; every 100 points are worth ৳50, capped at 50% of the food subtotal. Points are reserved when an order is placed and restored on cancellation or payment failure.
+The server uses Supabase's privileged key for trusted database operations; it stays in the backend environment. Passwords are handled by Supabase Auth. Guest carts are stored in browser local storage; signed-in student carts are stored in Supabase.
 
-## Restaurant owner workflow and courier data
+## 🚀 Run locally
 
-Restaurant owners manage their restaurant profiles, service areas, menu items, and prices in `/owner`. Publishing makes an active restaurant visible to students in its listed hostel/neighborhood areas. Owners receive student orders in the dashboard and update their progress through preparation, delivery, and completion; students see the status history and live order updates.
+### Requirements
 
-The previous courier workflow has been retired: courier login and `/api/courier/*` endpoints are disabled, and courier links/GPS UI are removed. Courier/order-location fields remain in the Supabase schema for compatibility, but courier login and the courier workflow are retired.
+- Node.js 20 or newer
+- A Supabase project
 
-Order placement and status emails are optional. The example environment uses Brevo SMTP (`smtp-relay.brevo.com`, port `587`, `SMTP_SECURE=false`). Set `SMTP_USER` to the SMTP username shown in Brevo and `SMTP_PASSWORD` to a Brevo SMTP key (not an API key); set `SMTP_FROM` to a sender on a domain verified with Brevo. Password recovery also uses these SMTP settings: the API creates a Supabase recovery link and sends it through this mail transport. Add the deployed client URL (including `/reset-password`) to the Supabase Auth redirect URL allowlist. Email delivery failures are logged and do not roll back an order. SMS is not enabled yet because its provider/API is still to be identified; do not configure a guessed endpoint. Email/SMS secrets must remain backend-only.
+### Setup
 
-Live payment settlement and public deployment require your own Supabase project, merchant account, provider channel approval, HTTPS domains, and hosting configuration; those cannot be completed without those external accounts.
+1. Install dependencies:
+
+   ```bash
+   npm install
+   ```
+
+2. Copy `.env.example` to `.env` at the repository root. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY`. Keep the secret key backend-only.
+
+3. Apply the SQL files in `supabase/migrations/` in filename order. You can use the Supabase SQL Editor, or configure a scoped `SUPABASE_ACCESS_TOKEN` in `server/.env` and run:
+
+   ```bash
+   npm run db:migrate
+   ```
+
+4. Load the sample catalog:
+
+   ```bash
+   npm run seed:catalog
+   ```
+
+   To also configure the administrator, set `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in the backend environment and run `npm run seed`.
+
+5. Start the client and API:
+
+   ```bash
+   npm run dev
+   ```
+
+6. Open [http://localhost:5173](http://localhost:5173).
+
+The server loads the root `.env` and `server/.env`. Environment files are ignored by Git. Never put `SUPABASE_SECRET_KEY`, payment credentials, SMTP credentials, or admin passwords in `VITE_*` variables.
+
+### Useful commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start the client and API for local development |
+| `npm test` | Run the API test suite |
+| `npm run build` | Build the client for production |
+| `npm run seed:catalog` | Upsert the starter catalog |
+| `npm run db:migrate` | Apply missing Supabase migrations using the Management API |
+
+## ☁️ Deployment
+
+The repository is configured for a Vercel multi-service project: the client serves the React app and the server handles `/api/*`. Import the repository root as a multi-service project. Apply migrations and seed the catalog separately from the Vercel build.
+
+Configure these variables in the backend service:
+
+| Variable | Purpose |
+| --- | --- |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` | Supabase connection and authentication |
+| `CLIENT_URL` | Exact client origin; set this when using a custom domain |
+| `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Optional administrator seed workflow |
+| `SSLCOMMERZ_MODE`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD` | Optional hosted online checkout |
+| `PUBLIC_API_URL` | Public API origin for payment callbacks |
+| `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional transactional and password recovery email |
+
+For password recovery, add `<CLIENT_URL>/reset-password` to Supabase Auth's redirect URL allowlist. For non-Vercel hosting, deploy the client as a static site and the API as a Node service; set `VITE_API_URL` at client build time if the API is on a separate origin. Use HTTPS in production.
+
+## 💳 Payments and rewards
+
+Cash on delivery is always available. Optional online checkout uses SSLCOMMERZ's hosted payment page; card details are handled by the provider. The API validates the provider response, transaction ID, amount, and BDT currency before marking an order paid. Keep sandbox mode enabled until merchant credentials and callback URLs are configured and tested. Wallet/card channels depend on the merchant account; this project does not implement separate direct bKash or Nagad APIs.
+
+Delivered orders can be reviewed once. Customers earn 1 point per ৳100 spent; 100 points are worth ৳50, up to 50% of food subtotal. Points are reserved when an order is placed and restored on cancellation or payment failure. Eligible new accounts can receive 15% off their first three orders.
+
+## 🛡️ Reliability and operations
+
+- `GET /api/health` reports whether the API and required database tables are available. If the database is disconnected, the API reports a degraded state and public catalog pages can show a clearly labeled, browse-only starter preview; ordering still requires database-backed data.
+- The seed command upserts catalog entries and does not delete existing records.
+- Vercel functions are stateless, so order screens refresh periodically rather than relying on an in-memory event stream.
+- Email is optional. Delivery failures do not roll back an order. SMS is not enabled.
+- The retired courier workflow is not exposed; legacy courier fields remain in the database schema for compatibility.
+
+## 🗺️ Next opportunities
+
+- Add purchase and redemption for owner-managed meal bundles.
+- Extend Bengali translations across the complete student, owner, and admin experience.
+- Add server-driven push notifications for order status changes.
+- Add end-to-end browser coverage for student ordering and owner order handling.
+
+---
+
+<div align="center">
+  <sub>Built for hungry students, neighborhood kitchens, and the people who keep them connected. 🍲</sub>
+  <br />
+  <sub>© 2026 Md. Sadman Al Islam Shabab · Sole owner of HostelMania. All rights reserved.</sub>
+</div>

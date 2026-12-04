@@ -2892,15 +2892,16 @@ app.patch('/api/admin/restaurants/:id', asyncRoute(async (req, res) => {
 }));
 app.delete('/api/admin/restaurants/:id', asyncRoute(async (req, res) => {
   if (!validUuid(req.params.id)) return res.status(400).json({ message: 'Invalid restaurant id.' });
-  const { data: dish, error: dishError } = await getSupabaseAdmin()
-    .from('dishes')
-    .select('id')
-    .eq('restaurant_id', req.params.id)
-    .limit(1)
-    .maybeSingle();
-  if (dishError) throw dishError;
-  if (dish) return res.status(409).json({ message: 'Delete this restaurant’s menu items before removing the restaurant.' });
-  const { data: restaurant, error } = await getSupabaseAdmin()
+  const client = getSupabaseAdmin();
+  const [{ data: order, error: orderError }, { data: groupOrder, error: groupOrderError }] = await Promise.all([
+    client.from('orders').select('id').eq('restaurant_id', req.params.id).limit(1).maybeSingle(),
+    client.from('group_orders').select('id').eq('restaurant_id', req.params.id).limit(1).maybeSingle()
+  ]);
+  if (orderError) throw orderError;
+  if (groupOrderError) throw groupOrderError;
+  if (order) return res.status(409).json({ message: 'This restaurant has order history and cannot be deleted.' });
+  if (groupOrder) return res.status(409).json({ message: 'This restaurant has group orders and cannot be deleted. Resolve those group orders first.' });
+  const { data: restaurant, error } = await client
     .from('restaurants')
     .delete()
     .eq('id', req.params.id)

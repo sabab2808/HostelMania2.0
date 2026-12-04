@@ -1604,7 +1604,22 @@ const adminConfig = {
 function AdminPage() {
   const { user, loading, logout } = useAuth();
   const navigate = useNavigate();
-  const [active, setActive] = useState('overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const sectionIds = adminSections.map(section => section.id);
+  const requestedSection = searchParams.get('section');
+  const [active, setActiveState] = useState(sectionIds.includes(requestedSection) ? requestedSection : 'overview');
+  function setActive(section) {
+    setActiveState(section);
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      if (section === 'overview') next.delete('section');
+      else next.set('section', section);
+      return next;
+    });
+  }
+  useEffect(() => {
+    setActiveState(sectionIds.includes(requestedSection) ? requestedSection : 'overview');
+  }, [requestedSection]);
   const [data, setData] = useState([]);
   const [stats, setStats] = useState(null);
   const [categories, setCategories] = useState([]);
